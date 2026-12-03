@@ -58,6 +58,23 @@ export const commands = {
 	 *  Lee las claves `ops.last_backup_at` y `ops.last_backup_file` de la tabla OPS.
 	 */
 	getServerBackupStatus: () => typedError<BackupStatus, AppError>(__TAURI_INVOKE("get_server_backup_status")),
+	/**  Indica si este equipo puede crear y verificar copias reales de Firebird. */
+	getBackupSupport: () => __TAURI_INVOKE<BackupSupport>("get_backup_support"),
+	/**
+	 *  Crea una copia **real** de la base (`.fbk`) y comprueba que restaura.
+	 * 
+	 *  La verificación no es opcional: una copia que no se puede restaurar no es
+	 *  una copia. Si la restauración falla, el archivo queda en disco (para poder
+	 *  analizarlo) pero el comando devuelve el error con esa ruta.
+	 */
+	createDatabaseBackup: (destPath: string) => typedError<DatabaseBackup, AppError>(__TAURI_INVOKE("create_database_backup", { destPath })),
+	/**
+	 *  Restaura una copia `.fbk` en un archivo temporal para demostrar que sirve.
+	 * 
+	 *  No toca la base viva: el ensayo se hace sobre el archivo restaurado en
+	 *  `%TEMP%` y se borra al terminar.
+	 */
+	verifyDatabaseBackup: (backupPath: string) => typedError<DatabaseBackup, AppError>(__TAURI_INVOKE("verify_database_backup", { backupPath })),
 	/**
 	 *  Guarda el CSV de muestras (mesa de trabajo con filtros actuales) en
 	 *  `dest_path` (elegido con el diálogo de guardar del SO) y devuelve la ruta.
@@ -1048,6 +1065,19 @@ export type BackupStatus = {
 	lastBackupFile: string | null,
 };
 
+/**  Disponibilidad de las copias reales (`gbak`) en este equipo. */
+export type BackupSupport = {
+	/**
+	 *  Crear la copia exige gbak **y** una base remota (en embedded el archivo
+	 *  lo mantiene abierto la app).
+	 */
+	canCreate: boolean,
+	/**  Verificar solo exige gbak: restaura en un archivo temporal distinto. */
+	canVerify: boolean,
+	gbakPath: string | null,
+	message: string,
+};
+
 /**  Total cobrado con un método dentro de un período. */
 export type BillingMethodTotal = {
 	methodCode: string,
@@ -1576,6 +1606,18 @@ export type DashboardStats = {
 	recentSamples: SampleListItem[],
 	/**  Próximas citas de la agenda (máx. 5, PROGRAMADA/CONFIRMADA). */
 	upcomingAppointments: AppointmentListItem[],
+};
+
+/**  Copia `.fbk` creada y verificada por restauración. */
+export type DatabaseBackup = {
+	path: string,
+	/**  Bytes del `.fbk`. Se expone como `number` (Specta prohíbe i64/u64). */
+	sizeBytes: number,
+	schemaVersion: number,
+	patients: number,
+	invoices: number,
+	payments: number,
+	users: number,
 };
 
 /**  Datos de conexión que se muestran en el diálogo «Configurar servidor». */

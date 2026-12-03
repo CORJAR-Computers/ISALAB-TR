@@ -3,10 +3,13 @@
 // scripts/prune-firebird.mjs
 //
 // Reduce el motor Firebird al subconjunto EMBEDDED que la app necesita en
-// runtime: fbclient.dll + ICU + plugins + intl + tzdata + SECURITY5.FDB.
-// Elimina las herramientas de servidor (firebird.exe, gbak, gfix, isql…),
-// la documentación (doc/, examples/, include/, lib/, misc/) y el instalador
-// de runtime (system32/), que la app empaquetada no utiliza.
+// runtime: fbclient.dll + ICU + plugins + intl + tzdata + SECURITY5.FDB, más
+// gbak.exe (copias de seguridad reales desde Ajustes; el motor embedded no
+// puede abrir el archivo mientras la app lo tiene abierto, pero en la clínica
+// la base es remota y gbak trabaja por red).
+// Elimina las herramientas de servidor (firebird.exe, gfix, isql…), la
+// documentación (doc/, examples/, include/, lib/, misc/) y el instalador de
+// runtime (system32/), que la app empaquetada no utiliza.
 //
 // El resultado final de esta poda es el contenido mínimo que debe quedar en
 // `src-tauri/binaries/firebird/` (recurso `binaries/firebird/**/*` del
@@ -30,6 +33,9 @@ const TARGET = resolve(
 // Directorios de primer nivel que la app no usa (herramientas, docs, SDK).
 const DIRS_TO_REMOVE = ["doc", "examples", "include", "lib", "misc", "system32"];
 
+// Herramientas que sí se empaquetan: gbak produce y restaura las copias .fbk.
+const KEEP_EXE = new Set(["gbak.exe"]);
+
 // Archivos de primer nivel que no forman parte del runtime embedded.
 // NOTA: NO incluir `README.md` — el repo trackea src-tauri/binaries/firebird/
 // README.md (documentación propia del proyecto) y el readme del ZIP es
@@ -50,6 +56,7 @@ const FILES_TO_REMOVE = new Set([
 // runtime y el script debe detectarlo.
 const ESSENTIAL = [
   "fbclient.dll",
+  "gbak.exe",
   "firebird.conf",
   "firebird.msg",
   "SECURITY5.FDB",
@@ -86,7 +93,8 @@ for (const entry of readdirSync(TARGET)) {
   const isDir = statSync(full).isDirectory();
   const remove = isDir
     ? DIRS_TO_REMOVE.includes(entry)
-    : entry.toLowerCase().endsWith(".exe") || FILES_TO_REMOVE.has(entry);
+    : (entry.toLowerCase().endsWith(".exe") && !KEEP_EXE.has(entry.toLowerCase())) ||
+      FILES_TO_REMOVE.has(entry);
 
   if (remove) {
     const size = isDir ? dirSize(full) : statSync(full).size;

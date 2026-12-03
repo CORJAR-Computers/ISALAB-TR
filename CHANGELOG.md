@@ -6,8 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Copias de seguridad reales y verificadas**: el botón de Ajustes ya no
+  exporta un JSON de configuración con extensión `.zip`. Crea un `.fbk` con
+  `gbak` y, en el mismo gesto, lo restaura en un archivo temporal y comprueba
+  esquema y conteos; una copia que no restaura se reporta como error con su
+  ruta. `gbak.exe` se empaqueta junto a `fbclient.dll`, el runner otorga
+  `USE_GBAK_UTILITY` al usuario de la aplicación (Firebird 5 lo exige) y el
+  estado del último backup se escribe en `OPS` (antes solo se leía).
+- **Copia previa obligatoria antes de migrar**: `isalab-migrate` crea y
+  verifica un `.fbk` antes de aplicar migraciones sobre una base existente. Si
+  `gbak` no está disponible o la copia no restaura, se detiene sin tocar el
+  esquema. `--backup-dir` cambia la carpeta (por defecto `./isalab-backups`) y
+  `--skip-backup` es la salida explícita para quien ya tenga una copia
+  verificada.
+
 ### Security
 
+- **La contraseña de Firebird ya no viaja en la línea de comandos de `gbak`**:
+  se pasa al proceso hijo con `ISC_USER`/`ISC_PASSWORD`, que `gbak` respeta
+  (comprobado contra Firebird 5 remoto y embedded, con clave correcta e
+  incorrecta). Antes `-password` quedaba visible en el administrador de tareas.
+  Crear y verificar copias corren además en un hilo bloqueante: la ventana
+  sigue respondiendo mientras `gbak` trabaja.
 - **Dependencias Rust**: `url` 2.5.9 (`RUSTSEC-2026-0592`, desbordamiento de
   pila en `Url::origin()`) y `cookie` 0.18.3 (`RUSTSEC-2026-0594`, nonces
   repetidos al bifurcar el proceso). `curve25519-dalek` 4.1.3 queda como

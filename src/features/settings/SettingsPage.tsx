@@ -49,7 +49,7 @@ import {
 } from "@/hooks/use-queries";
 import { AnalyzerManagementCard } from "@/features/settings/AnalyzerManagementCard";
 import { api, getErrorMessage } from "@/lib/api";
-import type { ClinicSettings } from "@/bindings";
+import type { BackupStatus, BackupSupport, ClinicSettings } from "@/bindings";
 import { Trash2 } from "lucide-react";
 
 const schema = z.object({
@@ -95,6 +95,9 @@ export function SettingsPage() {
   const { isAdmin } = usePermissions();
 
   const [backingUp, setBackingUp] = useState(false);
+  const [verifyingBackup, setVerifyingBackup] = useState(false);
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [backupSupport, setBackupSupport] = useState<BackupSupport | null>(null);
   const [testingGroq, setTestingGroq] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [logoContentUrl, setLogoContentUrl] = useState<string | null>(null);
@@ -103,6 +106,13 @@ export function SettingsPage() {
   >({});
   const loadedLogoIds = useRef<Set<number>>(new Set());
   const testSmtpMutation = useTestSmtpConnection();
+
+  // Estado real de las copias: si gbak está disponible y cuándo se hizo la
+  // última copia verificada (claves de OPS que antes nadie escribía).
+  useEffect(() => {
+    void api.getBackupSupport().then(setBackupSupport).catch(() => {});
+    void api.getServerBackupStatus().then(setBackupStatus).catch(() => {});
+  }, []);
 
   const form = useForm<z.input<typeof schema>, unknown, z.output<typeof schema>>({
     resolver: zodResolver(schema),
@@ -415,23 +425,55 @@ export function SettingsPage() {
   const createBackup = async () => {
     try {
       const selected = await saveDialog({
-        title: "Crear copia de seguridad",
-        filters: [{ name: "Archivos ZIP", extensions: ["zip"] }],
-        defaultPath: `ISALAB_Backup_${new Date().toISOString().split("T")[0]}.zip`,
+        title: "Crear copia de seguridad de la base de datos",
+        filters: [{ name: "Copia de Firebird", extensions: ["fbk"] }],
+        defaultPath: `ISALAB_${new Date().toISOString().split("T")[0]}.fbk`,
       });
       if (!selected) return;
 
       setBackingUp(true);
-      const destPath = await api.exportLocalConfig(selected);
-      toast.success("Configuración exportada con éxito", {
-        description: `Guardado en: ${destPath}`,
+      const result = await api.createDatabaseBackup(selected);
+      toast.success("Copia creada y restauración verificada", {
+        description: `${result.path} · ${Math.max(1, Math.round(result.sizeBytes / 1024))} KB · esquema v${result.schemaVersion}`,
+        duration: 8000,
       });
+      setBackupStatus(
+        await api.getServerBackupStatus().catch(() => null),
+      );
     } catch (e) {
-      toast.error("Error al crear copia de seguridad", {
+      toast.error("Error al crear la copia de seguridad", {
         description: getErrorMessage(e),
+        duration: 10000,
       });
     } finally {
       setBackingUp(false);
+    }
+  };
+
+  /** Restaura una copia en un archivo temporal: la única prueba de que sirve. */
+  const verifyBackup = async () => {
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: "Verificar copia de seguridad",
+        filters: [{ name: "Copia de Firebird", extensions: ["fbk"] }],
+      });
+      if (!selected || Array.isArray(selected)) return;
+
+      setVerifyingBackup(true);
+      const result = await api.verifyDatabaseBackup(selected);
+      toast.success("La copia restaura correctamente", {
+        description: `Esquema v${result.schemaVersion} · ${result.patients} pacientes · ${result.invoices} facturas · ${result.payments} recibos`,
+        duration: 8000,
+      });
+    } catch (e) {
+      toast.error("La copia no se pudo restaurar", {
+        description: getErrorMessage(e),
+        duration: 10000,
+      });
+    } finally {
+      setVerifyingBackup(false);
     }
   };
 
@@ -1126,20 +1168,45 @@ export function SettingsPage() {
                 Mantenimiento y Respaldo
               </CardTitle>
               <CardDescription>
-                Crea una copia de seguridad en un archivo .zip con toda la base de datos y recursos (firmas, logos).
+                Copia real de la base de Firebird (archivo .fbk), con ensayo de
+                restauración incluido: la copia no se da por buena hasta que
+                restaura. Incluye pacientes, historiales, facturas, logos y
+                firmas porque viven en la base.
               </CardDescription>
             </CardHeader>
-            <CardContent>
-              <Button 
-                type="button" 
-                variant="outline" 
-                onClick={createBackup} 
-                disabled={backingUp}
-                className="gap-2"
-              >
-                {backingUp ? <Loader2 className="animate-spin size-4" /> : <DatabaseBackup className="size-4" />}
-                Descargar Copia de Seguridad
-              </Button>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button 
+                  type="button" 
+                  variant="outline" 
+                  onClick={createBackup} 
+                  disabled={backingUp || verifyingBackup || backupSupport?.canCreate === false}
+                  className="gap-2"
+                >
+                  {backingUp ? <Loader2 className="animate-spin size-4" /> : <DatabaseBackup className="size-4" />}
+                  Crear copia de seguridad (.fbk)
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={verifyBackup}
+                  disabled={backingUp || verifyingBackup || backupSupport?.canVerify === false}
+                  className="gap-2"
+                >
+                  {verifyingBackup ? <Loader2 className="animate-spin size-4" /> : <ShieldAlert className="size-4" />}
+                  Verificar una copia…
+                </Button>
+              </div>
+              {backupSupport && (!backupSupport.canCreate || !backupSupport.canVerify) && (
+                <p className="text-muted-foreground text-xs">
+                  {backupSupport.message}
+                </p>
+              )}
+              <p className="text-muted-foreground text-xs">
+                {backupStatus?.lastBackupAt
+                  ? `Última copia verificada: ${backupStatus.lastBackupAt}${backupStatus.lastBackupFile ? ` · ${backupStatus.lastBackupFile}` : ""}`
+                  : "Aún no se ha registrado una copia verificada en esta base."}
+              </p>
             </CardContent>
           </Card>
 

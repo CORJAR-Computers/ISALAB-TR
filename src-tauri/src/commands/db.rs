@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{Manager, State};
@@ -301,4 +303,186 @@ pub fn get_server_backup_status(state: State<'_, AppState>) -> Result<BackupStat
         last_backup_at,
         last_backup_file,
     })
+}
+
+/// Disponibilidad de las copias reales (`gbak`) en este equipo.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSupport {
+    /// Crear la copia exige gbak **y** una base remota (en embedded el archivo
+    /// lo mantiene abierto la app).
+    pub can_create: bool,
+    /// Verificar solo exige gbak: restaura en un archivo temporal distinto.
+    pub can_verify: bool,
+    pub gbak_path: Option<String>,
+    pub message: String,
+}
+
+/// Copia `.fbk` creada y verificada por restauración.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseBackup {
+    pub path: String,
+    /// Bytes del `.fbk`. Se expone como `number` (Specta prohíbe i64/u64).
+    pub size_bytes: f64,
+    pub schema_version: i32,
+    pub patients: i32,
+    pub invoices: i32,
+    pub payments: i32,
+    pub users: i32,
+}
+
+impl DatabaseBackup {
+    fn from_report(
+        path: PathBuf,
+        size_bytes: u64,
+        report: crate::db::backup::RestoreReport,
+    ) -> Self {
+        Self {
+            path: path.display().to_string(),
+            size_bytes: size_bytes as f64,
+            schema_version: report.schema_version,
+            patients: report.patients as i32,
+            invoices: report.invoices as i32,
+            payments: report.payments as i32,
+            users: report.users as i32,
+        }
+    }
+}
+
+/// Indica si este equipo puede crear y verificar copias reales de Firebird.
+#[tauri::command]
+#[specta::specta]
+pub fn get_backup_support(state: State<'_, AppState>) -> BackupSupport {
+    let gbak = crate::db::backup::gbak_path(&state.db);
+    let has_gbak = gbak.is_some();
+    let embedded = state.db.mode == DbMode::Embedded;
+
+    let (can_create, message) = if !has_gbak {
+        (
+            false,
+            "No se encontró gbak.exe. Reinstale la aplicación o defina ISALAB_GBAK \
+             con la ruta de gbak.",
+        )
+    } else if embedded {
+        (
+            false,
+            "La copia real necesita la base del servidor (modo remoto): en local el \
+             archivo lo mantiene abierto la propia aplicación. Sí puede verificar \
+             un .fbk existente.",
+        )
+    } else {
+        (
+            true,
+            "Listo para crear copias .fbk y verificar que restauran.",
+        )
+    };
+
+    BackupSupport {
+        can_create,
+        can_verify: has_gbak,
+        gbak_path: gbak.map(|p| p.display().to_string()),
+        message: message.to_string(),
+    }
+}
+
+/// Crea una copia **real** de la base (`.fbk`) y comprueba que restaura.
+///
+/// La verificación no es opcional: una copia que no se puede restaurar no es
+/// una copia. Si la restauración falla, el archivo queda en disco (para poder
+/// analizarlo) pero el comando devuelve el error con esa ruta.
+#[tauri::command]
+#[specta::specta]
+pub async fn create_database_backup(
+    state: State<'_, AppState>,
+    dest_path: String,
+) -> Result<DatabaseBackup, AppError> {
+    crate::auth::require_admin(&state)?;
+
+    if state.db.mode == DbMode::Embedded {
+        return Err(AppError::Validation(
+            "La copia real requiere la base del servidor (modo remoto): en modo \
+             local el archivo lo tiene abierto la propia aplicación. Use la base \
+             de la clínica o cierre la app y ejecute gbak a mano."
+                .into(),
+        ));
+    }
+
+    let dest = PathBuf::from(dest_path.trim());
+    if dest.as_os_str().is_empty() {
+        return Err(AppError::Validation(
+            "Indique dónde guardar la copia de seguridad".into(),
+        ));
+    }
+
+    let cfg = state.db.clone();
+    let pool = state.pool.clone();
+
+    // `gbak` y la restauración pueden tardar minutos con una base grande: se
+    // ejecutan en un hilo bloqueante para no congelar la ventana.
+    tauri::async_runtime::spawn_blocking(move || -> Result<DatabaseBackup, AppError> {
+        let artifact = crate::db::backup::create_backup(&cfg, &dest)?;
+        let report = crate::db::backup::verify_backup(&cfg, &dest).map_err(|e| {
+            AppError::Db(format!(
+                "La copia se creó en {} pero no se pudo restaurar: {e}",
+                dest.display()
+            ))
+        })?;
+
+        if let Ok(mut pooled) = pool.acquire() {
+            if let Err(e) = crate::db::backup::record_last_backup(pooled.conn(), &dest) {
+                crate::logging::warn(
+                    "backup",
+                    &format!("no se pudo registrar la última copia en OPS: {e}"),
+                );
+            }
+        }
+
+        Ok(DatabaseBackup::from_report(
+            dest,
+            artifact.size_bytes,
+            report,
+        ))
+    })
+    .await
+    .map_err(|e| {
+        AppError::Internal(format!(
+            "La copia de seguridad terminó de forma inesperada: {e}"
+        ))
+    })?
+}
+
+/// Restaura una copia `.fbk` en un archivo temporal para demostrar que sirve.
+///
+/// No toca la base viva: el ensayo se hace sobre el archivo restaurado en
+/// `%TEMP%` y se borra al terminar.
+#[tauri::command]
+#[specta::specta]
+pub async fn verify_database_backup(
+    state: State<'_, AppState>,
+    backup_path: String,
+) -> Result<DatabaseBackup, AppError> {
+    crate::auth::require_admin(&state)?;
+
+    let backup = PathBuf::from(backup_path.trim());
+    if backup.as_os_str().is_empty() {
+        return Err(AppError::Validation(
+            "Seleccione una copia de seguridad (.fbk)".into(),
+        ));
+    }
+
+    let size_bytes = std::fs::metadata(&backup).map(|m| m.len()).unwrap_or(0);
+    let cfg = state.db.clone();
+
+    // Igual que al crear: la restauración corre fuera del hilo de la UI.
+    tauri::async_runtime::spawn_blocking(move || -> Result<DatabaseBackup, AppError> {
+        let report = crate::db::backup::verify_backup(&cfg, &backup)?;
+        Ok(DatabaseBackup::from_report(backup, size_bytes, report))
+    })
+    .await
+    .map_err(|e| {
+        AppError::Internal(format!(
+            "La verificación de la copia terminó de forma inesperada: {e}"
+        ))
+    })?
 }

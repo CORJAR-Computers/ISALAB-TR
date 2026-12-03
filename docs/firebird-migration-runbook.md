@@ -113,13 +113,20 @@ $env:ISALAB_DB_PASSWORD = '<clave-sysdba>'
 
 Qué hace, en orden:
 
-1. Aplica las migraciones pendientes. Cada una se registra primero como
+1. **Copia previa verificada** (solo si la base ya tiene esquema y hay
+   migraciones pendientes): crea un `.fbk` en `./isalab-backups` y lo restaura
+   en un archivo temporal para comprobar esquema y conteos. Si falla, no toca
+   el esquema. `--backup-dir <ruta>` cambia el destino; `--skip-backup` omite
+   este paso (solo con una copia verificada propia).
+2. Aplica las migraciones pendientes. Cada una se registra primero como
    `RUNNING` y pasa a `DONE` al terminar todas sus sentencias.
-2. Fija la contraseña inicial de `admin` (`admin123`, con cambio obligatorio)
+3. Fija la contraseña inicial de `admin` (`admin123`, con cambio obligatorio)
    si aún no tiene una.
-3. Vuelve a otorgar los permisos a `ISALAB_APP` sobre **todos** los objetos
-   (tablas, vistas, generadores, procedimientos y funciones).
-4. Poda `EVENT_LOG` con más de 30 días.
+4. Vuelve a otorgar los permisos a `ISALAB_APP` sobre **todos** los objetos
+   (tablas, vistas, generadores, procedimientos y funciones) y el privilegio
+   de sistema `USE_GBAK_UTILITY`, que Firebird 5 exige para que la app cree
+   copias `.fbk` desde los clientes.
+5. Poda `EVENT_LOG` con más de 30 días.
 
 Salida esperada la primera vez:
 
@@ -192,6 +199,20 @@ SQL> SELECT COUNT(*) FROM PATIENTS;
 
 ## 6. Backup
 
+### Desde la app
+
+Ajustes → **Mantenimiento y Respaldo** → *Crear copia de seguridad (.fbk)*.
+La copia se escribe en el equipo que pulsa el botón y se verifica restaurándola
+en un archivo temporal: si el ensayo falla, la app lo reporta y deja la ruta
+para diagnóstico. *Verificar una copia…* repite el ensayo sobre un `.fbk`
+el código elegido.
+
+En **modo embedded** (desarrollo) crear una copia queda deshabilitado: el motor
+local no permite que `gbak` abra el archivo mientras la app lo tiene abierto.
+Verificar un `.fbk` sí funciona (restaura en un archivo temporal distinto). La
+clínica usa el servidor, donde `gbak` trabaja por red sin interrumpir a los
+demás clientes.
+
 ### Diario (Programador de tareas de Windows)
 
 Crear `C:\Firebird\backup-isalab.ps1`:
@@ -199,9 +220,10 @@ Crear `C:\Firebird\backup-isalab.ps1`:
 ```powershell
 $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
 $file  = "C:\Firebird\backups\isalab-$stamp.fbk"
-& C:\Firebird\Firebird_5_0\gbak.exe -b -t -v `
-    -user SYSDBA -password '<clave-sysdba>' `
-    localhost/3050:ISALAB $file
+# Credenciales por entorno: no aparecen en la línea de comandos del proceso.
+$env:ISC_USER = 'SYSDBA'
+$env:ISC_PASSWORD = '<clave-sysdba>'
+& C:\Firebird\Firebird_5_0\gbak.exe -b -t -v localhost/3050:ISALAB $file
 if ($LASTEXITCODE -ne 0) { throw "gbak falló con código $LASTEXITCODE" }
 
 # Retención de 30 días
@@ -250,10 +272,10 @@ Restart-Service FirebirdServerDefaultInstance -Force
 
 ```text
 1. Avisar y cerrar las 3 PCs (o aceptar que muestren «desactualizada»).
-2. Backup manual:  gbak -b -t localhost/3050:ISALAB C:\Firebird\backups\pre-upgrade.fbk
-3. Ejecutar el runner nuevo:  isalab-migrate --host 192.168.1.10 --no-demo
-4. Instalar la app nueva en las 3 PCs.
-5. Verificar:  scripts\verify-firebird-remote.ps1
+2. Ejecutar el runner nuevo:  isalab-migrate --host 192.168.1.10 --no-demo
+   (crea y verifica solo la copia previa en `./isalab-backups`).
+3. Instalar la app nueva en las 3 PCs.
+4. Verificar:  scripts\verify-firebird-remote.ps1
 ```
 
 La app nueva se niega a operar mientras el esquema sea menor que el esperado,

@@ -58,8 +58,8 @@ use crate::commands::clinical_history::{
 };
 use crate::commands::dashboard::get_dashboard_stats;
 use crate::commands::db::{
-    db_health, export_local_config, get_db_connection, get_server_backup_status,
-    save_db_connection, test_db_connection,
+    create_database_backup, db_health, export_local_config, get_backup_support, get_db_connection,
+    get_server_backup_status, save_db_connection, test_db_connection, verify_database_backup,
 };
 use crate::commands::diagnostics::{export_diagnostics, log_frontend};
 use crate::commands::exports::{export_results_csv, export_samples_csv};
@@ -172,6 +172,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             global_search,
             export_local_config,
             get_server_backup_status,
+            get_backup_support,
+            create_database_backup,
+            verify_database_backup,
             export_samples_csv,
             export_results_csv,
             list_service_categories,
@@ -402,6 +405,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<crate::models::attachment::AttachmentContent>()
         .typ::<crate::models::settings::ClinicAsset>()
         .typ::<crate::commands::db::BackupStatus>()
+        .typ::<crate::commands::db::BackupSupport>()
+        .typ::<crate::commands::db::DatabaseBackup>()
         // Estancia e inventario (fase 6).
         .typ::<crate::models::stay::Resource>()
         .typ::<crate::models::stay::ResourceBoardItem>()

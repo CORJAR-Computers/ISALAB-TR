@@ -3,6 +3,7 @@
 //! En modo remoto la app es solo un cliente: no crea la base, no aplica
 //! migraciones y no siembra datos. Eso lo hace el runner administrativo.
 
+pub mod backup;
 pub mod config;
 pub mod events;
 pub mod grants;

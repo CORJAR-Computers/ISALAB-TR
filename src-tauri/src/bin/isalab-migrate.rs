@@ -38,6 +38,8 @@ OPCIONES
   --fbclient <ruta>    fbclient.dll a usar (def. FIREBIRD_DIR o junto al .exe)
   --seed-demo          Incluye los datos de demostración (solo localhost)
   --no-demo            Nunca incluye datos de demostración (recomendado)
+  --backup-dir <ruta>  Carpeta de la copia previa (def. ./isalab-backups)
+  --skip-backup        No hace la copia previa (solo si ya tiene una verificada)
   --status             Muestra la versión actual y las migraciones pendientes
   -h, --help           Muestra esta ayuda
 
@@ -45,6 +47,12 @@ EJEMPLOS
   set ISALAB_DB_PASSWORD=******
   isalab-migrate --host 192.168.1.10
   isalab-migrate --status --host 192.168.1.10
+
+Antes de aplicar migraciones el runner crea una copia .fbk con gbak y la
+restaura en un archivo temporal para comprobar que sirve. La copia queda en
+./isalab-backups (o en --backup-dir). Si gbak no está disponible, el runner
+se detiene sin tocar el esquema; --skip-backup lo omite bajo su
+responsabilidad.
 ";
 
 #[derive(Debug)]
@@ -59,6 +67,8 @@ struct Args {
     status: bool,
     seed_demo: bool,
     no_demo: bool,
+    backup_dir: Option<PathBuf>,
+    skip_backup: bool,
 }
 
 impl Default for Args {
@@ -77,6 +87,8 @@ impl Default for Args {
             status: false,
             seed_demo: false,
             no_demo: false,
+            backup_dir: None,
+            skip_backup: false,
         }
     }
 }
@@ -120,6 +132,8 @@ fn run() -> Result<i32, AppError> {
             "--status" | "--check" => args.status = true,
             "--seed-demo" => args.seed_demo = true,
             "--no-demo" => args.no_demo = true,
+            "--backup-dir" => args.backup_dir = Some(PathBuf::from(value("--backup-dir")?)),
+            "--skip-backup" => args.skip_backup = true,
             other => {
                 return Err(AppError::Validation(format!(
                     "Opción desconocida: «{other}». Use --help."
@@ -194,6 +208,13 @@ fn run() -> Result<i32, AppError> {
                 "La base usa el esquema v{before}, más nuevo que el que entiende este runner (v{expected}). Actualice el runner/app antes de continuar."
             )));
         }
+        // Copia previa obligatoria: si la migración sale mal, la clínica
+        // necesita un punto de retorno que ya se haya probado. Una base nueva
+        // (v0) no tiene nada que proteger y se omite sola.
+        if before > 0 {
+            pre_migration_backup(&cfg, &mut conn, before, expected, &args)?;
+        }
+
         println!("Aplicando migraciones pendientes…");
     }
 
@@ -226,6 +247,17 @@ fn run() -> Result<i32, AppError> {
             args.app_user
         );
     }
+    if summary.gbak_privilege {
+        println!(
+            "Copia de seguridad desde la app habilitada para «{}» (USE_GBAK_UTILITY).",
+            args.app_user
+        );
+    } else {
+        println!(
+            "Aviso: no se pudo otorgar USE_GBAK_UTILITY a «{}»; la app no podrá crear copias .fbk desde los clientes. Ejecute el runner como SYSDBA.",
+            args.app_user
+        );
+    }
 
     // Mantenimiento que ya no hacen los clientes: poda de la telemetría de
     // eventos con más de 30 días. Best-effort.
@@ -237,6 +269,70 @@ fn run() -> Result<i32, AppError> {
     println!();
     println!("Listo. Los equipos de la clínica pueden abrir la aplicación.");
     Ok(0)
+}
+
+/// Crea la copia `.fbk` previa a las migraciones y prueba que restaura.
+///
+/// El runner aborta si no puede dejar un punto de retorno verificado: migrar
+/// sin poder volver atrás es justo lo que este paso evita.
+fn pre_migration_backup(
+    cfg: &DbConfig,
+    conn: &mut rsfbclient::SimpleConnection,
+    before: i32,
+    expected: i32,
+    args: &Args,
+) -> Result<(), AppError> {
+    if args.skip_backup {
+        println!(
+            "AVISO: --skip-backup: no se creó copia previa. Continúe solo si ya \
+             tiene una copia verificada de esta base."
+        );
+        return Ok(());
+    }
+
+    let dir = args
+        .backup_dir
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("isalab-backups"));
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        AppError::Internal(format!(
+            "No se pudo crear la carpeta de copias {}: {e}",
+            dir.display()
+        ))
+    })?;
+
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let dest = dir.join(format!("isalab-pre-v{before}-a-v{expected}-{stamp}.fbk"));
+
+    println!("Creando copia previa: {}", dest.display());
+    let artifact = db::backup::create_backup(cfg, &dest)?;
+    println!(
+        "Copia creada ({} KB). Verificando que restaura…",
+        artifact.size_bytes.div_ceil(1024)
+    );
+
+    let report = db::backup::verify_backup(cfg, &dest)?;
+    if report.schema_version != before {
+        return Err(AppError::Db(format!(
+            "La copia restaurada declara el esquema v{} pero la base está en \
+             v{before}. Se aborta la migración: la copia no es un punto de \
+             retorno fiable.",
+            report.schema_version
+        )));
+    }
+
+    println!(
+        "Restauración verificada: esquema v{}, {} pacientes, {} facturas, {} recibos.",
+        report.schema_version, report.patients, report.invoices, report.payments
+    );
+
+    // La copia ya está hecha y probada; si no se puede registrar la fecha en
+    // OPS, se avisa pero no se invalida el punto de retorno.
+    if let Err(e) = db::backup::record_last_backup(conn, &dest) {
+        println!("Aviso: no se pudo registrar la copia en OPS: {e}");
+    }
+
+    Ok(())
 }
 
 fn print_status(conn: &mut rsfbclient::SimpleConnection) -> Result<i32, AppError> {

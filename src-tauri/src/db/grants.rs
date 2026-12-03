@@ -28,6 +28,9 @@ pub struct GrantSummary {
     /// `false` si no se pudo comprobar que el beneficiario exista (la cuenta
     /// del runner no tiene acceso a `SEC$USERS`).
     pub grantee_verified: bool,
+    /// `true` si se otorgó `USE_GBAK_UTILITY` (Firebird 5 lo exige para que la
+    /// app pueda crear copias `.fbk` desde los clientes).
+    pub gbak_privilege: bool,
 }
 
 impl GrantSummary {
@@ -222,6 +225,12 @@ pub fn apply_app_grants(
         }
     }
 
+    // Privilegio de sistema (Firebird 5): sin `USE_GBAK_UTILITY`, el usuario de
+    // la app recibe «System privilege USE_GBAK_UTILITY is missing» al hacer un
+    // backup con gbak. Va aparte de los permisos por objeto porque no se puede
+    // otorgar a un rol y el test usa un rol como beneficiario.
+    let gbak_privilege = grant_gbak_utility(conn, grantee);
+
     Ok(GrantSummary {
         tables: tables.len(),
         views: views.len(),
@@ -229,7 +238,28 @@ pub fn apply_app_grants(
         procedures: procedures.len(),
         functions: functions.len(),
         grantee_verified,
+        gbak_privilege,
     })
+}
+
+/// Otorga `USE_GBAK_UTILITY` al usuario de aplicación.
+///
+/// Se intenta siempre y se informa con `false` cuando no es posible (por
+/// ejemplo, si el beneficiario es un rol o la cuenta del runner no es SYSDBA):
+/// el resto de permisos ya quedó aplicado y el backup desde la app avisará al
+/// usuario con un mensaje claro.
+fn grant_gbak_utility(conn: &mut SimpleConnection, grantee: &str) -> bool {
+    if conn.begin_transaction().is_err() {
+        return false;
+    }
+    let stmt = format!("GRANT USE_GBAK_UTILITY TO {grantee}");
+    match conn.execute(&stmt, ()) {
+        Ok(_) => conn.commit().is_ok(),
+        Err(_) => {
+            let _ = conn.rollback();
+            false
+        }
+    }
 }
 
 #[cfg(test)]

@@ -95,6 +95,8 @@ import type {
   AttachmentContent,
   ClinicAsset,
   BackupStatus,
+  BackupSupport,
+  DatabaseBackup,
   WorklistData,
   // Estancia e inventario (fase 6).
   Resource,
@@ -149,6 +151,13 @@ export const api = {
   exportLocalConfig: (destPath: string) =>
     invoke<string>("export_local_config", { destPath }),
   getServerBackupStatus: () => invoke<BackupStatus>("get_server_backup_status"),
+  getBackupSupport: () => invoke<BackupSupport>("get_backup_support"),
+  /** Crea una copia real (.fbk) y la verifica restaurándola. */
+  createDatabaseBackup: (destPath: string) =>
+    invoke<DatabaseBackup>("create_database_backup", { destPath }),
+  /** Restaura una copia en un archivo temporal para comprobar que sirve. */
+  verifyDatabaseBackup: (backupPath: string) =>
+    invoke<DatabaseBackup>("verify_database_backup", { backupPath }),
   /** Reenvía al log en disco de Rust un error o aviso de la UI. */
   logFrontend: (level: string, message: string, context?: string | null) =>
     invoke<void>("log_frontend", { level, message, context: context ?? null }),

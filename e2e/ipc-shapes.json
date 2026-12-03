@@ -233,6 +233,15 @@
     "input"
    ]
   },
+  "create_database_backup": {
+   "result": {
+    "kind": "ref",
+    "name": "DatabaseBackup"
+   },
+   "args": [
+    "destPath"
+   ]
+  },
   "create_invoice": {
    "result": {
     "kind": "ref",
@@ -695,6 +704,13 @@
    "args": [
     "id"
    ]
+  },
+  "get_backup_support": {
+   "result": {
+    "kind": "ref",
+    "name": "BackupSupport"
+   },
+   "args": []
   },
   "get_billing_report": {
    "result": {
@@ -3883,6 +3899,15 @@
     "input"
    ]
   },
+  "verify_database_backup": {
+   "result": {
+    "kind": "ref",
+    "name": "DatabaseBackup"
+   },
+   "args": [
+    "backupPath"
+   ]
+  },
   "void_payment": {
    "result": {
     "kind": "ref",
@@ -4505,6 +4530,39 @@
         "kind": "string"
        }
       ]
+     }
+    }
+   }
+  },
+  "BackupSupport": {
+   "kind": "object",
+   "fields": {
+    "canCreate": {
+     "shape": {
+      "kind": "unknown"
+     }
+    },
+    "canVerify": {
+     "shape": {
+      "kind": "unknown"
+     }
+    },
+    "gbakPath": {
+     "shape": {
+      "kind": "union",
+      "of": [
+       {
+        "kind": "null"
+       },
+       {
+        "kind": "string"
+       }
+      ]
+     }
+    },
+    "message": {
+     "shape": {
+      "kind": "string"
      }
     }
    }
@@ -5770,6 +5828,46 @@
        "kind": "ref",
        "name": "AppointmentListItem"
       }
+     }
+    }
+   }
+  },
+  "DatabaseBackup": {
+   "kind": "object",
+   "fields": {
+    "path": {
+     "shape": {
+      "kind": "string"
+     }
+    },
+    "sizeBytes": {
+     "shape": {
+      "kind": "number"
+     }
+    },
+    "schemaVersion": {
+     "shape": {
+      "kind": "number"
+     }
+    },
+    "patients": {
+     "shape": {
+      "kind": "number"
+     }
+    },
+    "invoices": {
+     "shape": {
+      "kind": "number"
+     }
+    },
+    "payments": {
+     "shape": {
+      "kind": "number"
+     }
+    },
+    "users": {
+     "shape": {
+      "kind": "number"
      }
     }
    }

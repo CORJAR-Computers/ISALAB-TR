@@ -10,6 +10,7 @@ carga en tiempo de ejecución por `rsfbclient` (feature `dynamic_loading`).
 2. Copia **`fbclient.dll`** aquí, junto al resto del contenido de la carpeta
    `Windows` del ZIP:
    - `fbclient.dll`   ← obligatorio (el motor Embedded de Firebird 3+ es esta DLL)
+   - `gbak.exe`       ← obligatorio para las copias .fbk de Ajustes
    - `firebird.conf`  ← opcional (configuración del motor)
    - `security5.fdb`  ← opcional (solo si usas autenticación por contraseña)
    - `icudt*.dll`, `icuin*.dll`, `icuuc*.dll` ← solo si el build los requiere
@@ -23,6 +24,15 @@ carga en tiempo de ejecución por `rsfbclient` (feature `dynamic_loading`).
 Coloca `libfbclient.so` / `libfbclient.dylib` aquí con el mismo nombre
 (`fbclient.dll` se sustituye según plataforma en `state.rs` si es necesario;
 por ahora el proyecto está orientado a Windows).
+
+## Copias de seguridad
+
+`gbak.exe` se empaqueta junto a `fbclient.dll` porque Ajustes crea y verifica
+copias reales (`.fbk`). El `scripts/prune-firebird.mjs` lo conserva a propósito
+al podar el resto de herramientas (`isql`, `gfix`, `firebird.exe`…). Si se
+reemplaza el runtime, compruebe que `gbak.exe` sigue en esta carpeta: sin él la
+app avisa de que no puede hacer copias y el runner de migraciones se niega a
+migrar sin un punto de retorno.
 
 ## Verificación
 
