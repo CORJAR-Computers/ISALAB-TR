@@ -161,12 +161,38 @@ fn ends_at(scheduled_at: &str, duration_min: i32) -> String {
     let new_hour = (total_min / 60) % 24;
     let new_min = total_min % 60;
     let days_add = total_min / (24 * 60);
-    let new_day = day + days_add;
+
+    // Sumar los días sin mirar el mes producía fechas imposibles ("2026-11-31")
+    // y Firebird reventaba con "conversion error from string" al insertar una
+    // cita que acababa pasada la medianoche del último día del mes.
+    let mut end_year = year;
+    let mut end_month = month;
+    let mut end_day = day + days_add;
+    while end_day > days_in_month(end_year, end_month) {
+        end_day -= days_in_month(end_year, end_month);
+        end_month += 1;
+        if end_month > 12 {
+            end_month = 1;
+            end_year += 1;
+        }
+    }
 
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        year, month, new_day, new_hour, new_min, sec
+        end_year, end_month, end_day, new_hour, new_min, sec
     )
+}
+
+/// Días del mes, con el 29 de febrero en los años bisiestos del calendario
+/// gregoriano. Un mes fuera de rango cae en 31 para no entrar en bucle.
+fn days_in_month(year: i32, month: i32) -> i32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 31,
+    }
 }
 
 /// Comprueba solapamiento para el mismo profesional y/o paciente en el
@@ -778,21 +804,39 @@ mod tests {
     }
 
     #[test]
+    fn test_ends_at_rolls_over_month_and_year() {
+        assert_eq!(ends_at("2026-12-01 10:00:00", 45), "2026-12-01 10:45:00");
+        // Último día de un mes de 30 días.
+        assert_eq!(ends_at("2026-11-30 23:59:00", 30), "2026-12-01 00:29:00");
+        // Último día del año.
+        assert_eq!(ends_at("2026-12-31 23:45:00", 30), "2027-01-01 00:15:00");
+        // Febrero: bisiesto y no bisiesto.
+        assert_eq!(ends_at("2028-02-28 23:50:00", 20), "2028-02-29 00:10:00");
+        assert_eq!(ends_at("2026-02-28 23:50:00", 20), "2026-03-01 00:10:00");
+        // Cita larga que cruza más de un día (fin de semana completo).
+        assert_eq!(
+            ends_at("2026-12-31 22:00:00", 48 * 60 + 60),
+            "2027-01-02 23:00:00"
+        );
+    }
+
+    #[test]
     fn test_list_appointments_filters() {
         let (mut conn, db_path) = setup();
         create_appointment(&mut conn, &appt_input(1, 1, "2026-12-01 10:00:00")).unwrap();
         create_appointment(&mut conn, &appt_input(2, 1, "2026-12-01 11:00:00")).unwrap();
         // Vecinas del día pedido, fuera de la ventana de un solo día. La de
         // medianoche prueba el borde superior: un solo día no la incluye.
-        create_appointment(&mut conn, &appt_input(1, 1, "2026-11-30 23:00:00")).unwrap();
+        // 23:59 termina ya en diciembre: el fin de la cita tiene que rodar el
+        // mes (antes generaba "2026-11-31" y Firebird rechazaba el INSERT).
+        create_appointment(&mut conn, &appt_input(1, 1, "2026-11-30 23:59:00")).unwrap();
         create_appointment(&mut conn, &appt_input(2, 1, "2026-12-02 00:00:00")).unwrap();
 
         let day = list_appointments(&mut conn, "2026-12-01", "2026-12-01", None, None).unwrap();
         assert_eq!(day.len(), 2);
 
         // Los bordes son inclusivos en los dos extremos.
-        let wide =
-            list_appointments(&mut conn, "2026-11-30", "2026-12-02", None, None).unwrap();
+        let wide = list_appointments(&mut conn, "2026-11-30", "2026-12-02", None, None).unwrap();
         assert_eq!(wide.len(), 4);
         assert!(wide[0].scheduled_at.starts_with("2026-11-30"));
         assert!(wide[3].scheduled_at.starts_with("2026-12-02"));

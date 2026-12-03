@@ -29,6 +29,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Fin de cita pasado el último día del mes**: `ends_at` sumaba los días sin
+  mirar el mes, así que una cita de las 23:59 del 30 de noviembre terminaba en
+  `"2026-11-31 00:29:00"` y Firebird rechazaba el INSERT con `conversion error
+  from string`. Ahora rueda mes y año (con febrero bisiesto) y el test de la
+  ventana usa justo las 23:59.
 - **Contraste del texto secundario**: `--muted-foreground` pasa a
   `oklch(0.47 0.04 260)` en el tema claro. Con 0.52 el login daba 4.17:1 sobre
   la tarjeta y 3.88:1 sobre el fondo (el umbral es 4.5:1), y
