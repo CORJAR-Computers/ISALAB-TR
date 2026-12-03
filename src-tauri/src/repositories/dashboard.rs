@@ -195,7 +195,8 @@ pub fn get_stats(conn: &mut SimpleConnection) -> Result<DashboardStats, AppError
     )?;
     let receivable_total = money(
         conn,
-        "SELECT CAST(COALESCE(SUM(CASE WHEN b.BALANCE > 0.01 THEN b.BALANCE ELSE 0 END), 0)
+        "SELECT CAST(COALESCE(SUM(CASE WHEN ROUND(b.BALANCE * 100.0) > 1
+                                     THEN b.BALANCE ELSE 0 END), 0)
                      AS DOUBLE PRECISION)
            FROM (
                SELECT CAST(i.TOTAL AS DOUBLE PRECISION) - COALESCE((
@@ -211,12 +212,12 @@ pub fn get_stats(conn: &mut SimpleConnection) -> Result<DashboardStats, AppError
         conn,
         "SELECT COUNT(*) FROM INVOICES i
           WHERE i.STATUS <> 'ANULADA'
-            AND CAST(i.TOTAL AS DOUBLE PRECISION) - COALESCE((
+            AND ROUND((CAST(i.TOTAL AS DOUBLE PRECISION) - COALESCE((
                 SELECT CAST(SUM(a.AMOUNT) AS DOUBLE PRECISION)
                 FROM PAYMENT_ALLOCATIONS a
                 JOIN PAYMENTS p ON p.ID = a.PAYMENT_ID
                 WHERE a.INVOICE_ID = i.ID AND p.STATUS = 'APLICADO'
-            ), 0) > 0.01",
+            ), 0)) * 100.0) > 1",
     )?;
     let cash_session_open = count_where(
         conn,

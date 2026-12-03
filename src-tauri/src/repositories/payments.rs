@@ -12,6 +12,24 @@ use crate::repositories::{cash, next_id};
 /// Tolerancia de comparación monetaria (D_AMOUNT tiene 2 decimales).
 const MONEY_EPSILON: f64 = 0.01;
 
+/// Importe en céntimos enteros.
+///
+/// Las comparaciones de dinero se hacen en céntimos porque restar dos `f64` en
+/// el límite de la tolerancia depende del redondeo binario: `4000.0 - 3999.99`
+/// da `0.010000000000218` (y `1.0 - 0.99` da `0.010000000000000009`), así que
+/// un saldo real de un céntimo no contaba como cobrado aunque el estado guardado
+/// sí lo diera por pagado.
+fn cents(amount: f64) -> i64 {
+    (amount * 100.0).round() as i64
+}
+
+/// Una factura queda saldada cuando le resta un céntimo o menos
+/// (plan-abonos-caja §3.4). Es la única regla de "saldada" del módulo, para que
+/// el estado guardado y el saldo derivado no puedan divergir.
+fn is_settled(total: f64, paid: f64) -> bool {
+    cents(total) - cents(paid) <= 1
+}
+
 type PaymentRow = (
     i32,            // id
     String,         // code
@@ -203,7 +221,7 @@ fn recompute_invoice_status(conn: &mut SimpleConnection, invoice_id: i32) -> Res
     }
 
     let paid = paid_amount(conn, invoice_id)?;
-    let next = if paid + MONEY_EPSILON >= total {
+    let next = if is_settled(total, paid) {
         "PAGADA"
     } else {
         "EMITIDA"
@@ -240,7 +258,7 @@ pub fn invoice_balance(
     let balance = (total - paid).max(0.0);
     let payment_status = if status == "ANULADA" {
         "ANULADA"
-    } else if balance <= MONEY_EPSILON {
+    } else if is_settled(total, paid) {
         "PAGADA"
     } else if paid > MONEY_EPSILON {
         "ABONADA"
@@ -697,7 +715,8 @@ pub fn billing_report(
     let outstanding: Option<(f64,)> = conn
         .query_first(
             &format!(
-                "SELECT CAST(COALESCE(SUM(CASE WHEN b.BALANCE > 0.01 THEN b.BALANCE ELSE 0 END), 0)
+                "SELECT CAST(COALESCE(SUM(CASE WHEN ROUND(b.BALANCE * 100.0) > 1
+                                                        THEN b.BALANCE ELSE 0 END), 0)
                              AS DOUBLE PRECISION)
                  FROM (
                      SELECT CAST(i.TOTAL AS DOUBLE PRECISION) - COALESCE((
@@ -887,6 +906,29 @@ mod tests {
             )
             .unwrap();
         assert_eq!(movements.map(|(n,)| n).unwrap_or(0), 1);
+
+        cleanup_test_db(&db_path);
+    }
+
+    #[test]
+    fn one_cent_residual_counts_as_pagada() {
+        let (mut conn, db_path) = setup();
+        insert_invoice(&mut conn, 1, 1, 100.0);
+
+        // 99,99 deja un residuo de un céntimo: cuenta como cobrado y la factura
+        // queda PAGADA. La resta en coma flotante da 0.010000000000005, que con
+        // la comparación directa contra la tolerancia no entraba.
+        register(
+            &mut conn,
+            &input(1, vec![line("EFECTIVO", 99.99)], vec![allocation(1, 99.99)]),
+            Some(1),
+        )
+        .unwrap();
+
+        let balance = invoice_balance(&mut conn, 1).unwrap();
+        assert_eq!(balance.payment_status, "PAGADA");
+        assert_eq!(balance.status, "PAGADA");
+        assert!((balance.balance - 0.01).abs() < 1e-9);
 
         cleanup_test_db(&db_path);
     }

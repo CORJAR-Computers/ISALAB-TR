@@ -244,8 +244,8 @@ pub fn list(
                          ELSE x.TOTAL - x.PAID END AS BALANCE,
                     CASE
                         WHEN x.STATUS = 'ANULADA' THEN 'ANULADA'
-                        WHEN x.TOTAL - x.PAID <= 0.01 THEN 'PAGADA'
-                        WHEN x.PAID > 0.01 THEN 'ABONADA'
+                        WHEN ROUND((x.TOTAL - x.PAID) * 100.0) <= 1 THEN 'PAGADA'
+                        WHEN ROUND(x.PAID * 100.0) > 1 THEN 'ABONADA'
                         ELSE 'PENDIENTE'
                     END AS PAYMENT_STATUS
              FROM (
@@ -721,8 +721,8 @@ pub fn count_by_status(
          FROM (
              SELECT CASE
                         WHEN x.STATUS = 'ANULADA' THEN 'ANULADA'
-                        WHEN x.TOTAL - x.PAID <= 0.01 THEN 'PAGADA'
-                        WHEN x.PAID > 0.01 THEN 'ABONADA'
+                        WHEN ROUND((x.TOTAL - x.PAID) * 100.0) <= 1 THEN 'PAGADA'
+                        WHEN ROUND(x.PAID * 100.0) > 1 THEN 'ABONADA'
                         ELSE 'PENDIENTE'
                     END AS PAYMENT_STATUS
              FROM (

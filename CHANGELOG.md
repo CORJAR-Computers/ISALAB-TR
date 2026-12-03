@@ -29,6 +29,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Un saldo de un céntimo que no contaba como cobrado**: `invoice_balance`
+  comparaba `total - pagado <= 0.01` con `f64` y la resta binaria da
+  `0.0100000000002` cuando quedan justo 0,01 (124.161 de los 399.901 importes
+  posibles entre 1,00 y 4.000,00), así que una factura guardada como `PAGADA`
+  se devolvía como `ABONADA`. Esa frontera hacía fallar ~1 de cada 100
+  corridas del proptest `los_saldos_de_factura_y_caja_cuadran_con_sus_movimientos`
+  (48 casos). El estado, el saldo derivado y las consultas SQL de listado,
+  conteo por estado, cartera y reporte usan ahora la misma comparación en
+  céntimos enteros, y un test determinista cubre el residuo exacto de 0,01.
 - **Fin de cita pasado el último día del mes**: `ends_at` sumaba los días sin
   mirar el mes, así que una cita de las 23:59 del 30 de noviembre terminaba en
   `"2026-11-31 00:29:00"` y Firebird rechazaba el INSERT con `conversion error
