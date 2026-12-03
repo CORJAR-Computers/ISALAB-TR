@@ -29,6 +29,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Contraste del texto secundario**: `--muted-foreground` pasa a
+  `oklch(0.47 0.04 260)` en el tema claro. Con 0.52 el login daba 4.17:1 sobre
+  la tarjeta y 3.88:1 sobre el fondo (el umbral es 4.5:1), y
+  `e2e/a11y.spec.ts` tumbaba el job E2E; a veces solo fallaba una de las dos
+  pasadas, rozando 4.48:1 mientras corría el fundido de entrada.
 - Los tests de Rust ya no dejan bases temporales en `%TEMP%`: la conexión de
   cada prueba se cierra antes de borrar el `.fdb`. En Windows el archivo está
   bloqueado mientras el motor lo tiene abierto, así que el borrado fallaba en

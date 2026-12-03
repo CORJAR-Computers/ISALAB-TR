@@ -18,7 +18,9 @@
   --secondary: oklch(0.955 0.006 240);
   --secondary-foreground: oklch(0.2 0.02 270);
   --muted: oklch(0.955 0.006 240);
-  --muted-foreground: oklch(0.52 0.04 260);
+  /* 0.47 en vez de 0.52: con el tono anterior el texto secundario daba 4.17:1
+     sobre la tarjeta del login y 3.88:1 sobre el fondo (axe color-contrast). */
+  --muted-foreground: oklch(0.47 0.04 260);
   --accent: oklch(0.93 0.035 178);
   --accent-foreground: oklch(0.32 0.08 178);
   --destructive: oklch(0.577 0.245 27.325);
