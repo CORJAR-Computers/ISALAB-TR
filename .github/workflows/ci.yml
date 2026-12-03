@@ -111,12 +111,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Cache Firebird 5 runtime
+      # La caché guarda el árbol de Firebird SIN PODAR: su contenido solo depende
+      # de la versión, no de qué recorte el script de poda. Antes se cacheaba el
+      # árbol ya podado con una clave fija y, al añadir gbak.exe a lo que debe
+      # conservarse (3 dic 2026), la caché restauraba un subconjunto viejo, el
+      # paso de descarga se saltaba y el job moría en el prune.
+      - name: Cache Firebird 5 runtime (sin podar)
         id: cache-firebird
         uses: actions/cache@v6
         with:
-          path: ${{ github.workspace }}\firebird5
-          key: firebird-5.0.3.1683-windows-x64
+          path: ${{ github.workspace }}\firebird5-pristine
+          key: firebird-${{ env.FIREBIRD_VERSION }}-windows-x64
 
       - name: Download Firebird 5 Embedded (if not cached)
         if: steps.cache-firebird.outputs.cache-hit != 'true'
@@ -132,15 +137,23 @@ jobs:
             Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
             Expand-Archive -Path $zip -DestinationPath "$env:GITHUB_WORKSPACE\firebird5_tmp" -Force
             # El ZIP no tiene carpeta envolvente única: se localiza fbclient.dll
-            # (raíz o subcarpeta) y se copia su árbol completo a FIREBIRD_DIR.
+            # (raíz o subcarpeta) y se copia su árbol completo a firebird5-pristine.
             $dll = Get-ChildItem "$env:GITHUB_WORKSPACE\firebird5_tmp" -Recurse -Filter fbclient.dll | Select-Object -First 1
             if (-not $dll) { throw "fbclient.dll no se encontró en el ZIP de Firebird" }
             $src = Split-Path $dll.FullName -Parent
-            New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\firebird5" | Out-Null
-            Copy-Item "$src\*" -Destination "$env:GITHUB_WORKSPACE\firebird5" -Recurse -Force
+            New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\firebird5-pristine" | Out-Null
+            Copy-Item "$src\*" -Destination "$env:GITHUB_WORKSPACE\firebird5-pristine" -Recurse -Force
             Remove-Item "$env:GITHUB_WORKSPACE\firebird5_tmp" -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item $zip -Force
-            Write-Host "fbclient.dll: $(Test-Path "$env:GITHUB_WORKSPACE\firebird5\fbclient.dll")"
+            Write-Host "fbclient.dll: $(Test-Path "$env:GITHUB_WORKSPACE\firebird5-pristine\fbclient.dll")"
+
+      # La poda se aplica a una copia de trabajo, nunca al árbol cacheado: así la
+      # caché restaurada está siempre completa y el prune ve lo que espera.
+      - name: Copy Firebird runtime for pruning
+        shell: pwsh
+        run: |
+          Remove-Item "$env:GITHUB_WORKSPACE\firebird5" -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:GITHUB_WORKSPACE\firebird5-pristine" "$env:GITHUB_WORKSPACE\firebird5" -Recurse -Force
 
       - name: Add Firebird to PATH
         shell: pwsh

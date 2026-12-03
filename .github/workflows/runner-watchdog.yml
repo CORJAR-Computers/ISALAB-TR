@@ -52,6 +52,7 @@ jobs:
           last_ok=$(gh run list --workflow="$WORKFLOW" --status success --limit 1 \
             --json createdAt,url)
 
+          latest_id=$(jq -r '.[0].databaseId // ""' <<<"$runs")
           latest_status=$(jq -r '.[0].status // "none"' <<<"$runs")
           latest_conclusion=$(jq -r '.[0].conclusion // ""' <<<"$runs")
           latest_created=$(jq -r '.[0].createdAt // ""' <<<"$runs")
@@ -67,6 +68,30 @@ jobs:
           now=$(date -u +%s)
           problem=""
 
+          # `conclusion: cancelled` no distingue una cancelación manual de un job
+          # que nunca llegó a un runner: en ese caso el job espera en cola y
+          # GitHub lo cancela a las 24 h. Ahí el problema no es el smoke, es el
+          # runner, así que el aviso debe decir qué runner faltaba (sus labels).
+          unclaimed_reason() {
+            local jobs labels ended hours
+            jobs=$(gh api "repos/${GH_REPO}/actions/runs/${1}/jobs") || return 0
+            labels=$(jq -r '
+              .jobs as $all
+              | [$all[] | select((.runner_name // "") == "")] as $orphans
+              | if ($orphans | length) > 0 and ($orphans | length) == ($all | length)
+                then ($orphans[0].labels | join(", "))
+                else empty
+                end' <<<"$jobs") || return 0
+            [ -n "$labels" ] || return 0
+            ended=$(jq -r '[.jobs[].completed_at // empty] | max // empty' <<<"$jobs")
+            if [ -n "$ended" ]; then
+              hours=$(( ($(to_epoch "$ended") - $(to_epoch "$latest_created")) / 3600 ))
+              echo "se canceló sin que ningún runner la recogiera: el job esperó ${hours} h en cola para [${labels}] y GitHub lo dio por cancelado"
+            else
+              echo "se canceló sin que ningún runner la recogiera: el job quedó en cola para [${labels}]"
+            fi
+          }
+
           if [ "$latest_status" = "none" ]; then
             problem="No hay ninguna ejecución registrada de ${WORKFLOW}."
           elif [ "$latest_status" != "completed" ]; then
@@ -76,6 +101,12 @@ jobs:
             fi
           elif [ "$latest_conclusion" != "success" ]; then
             problem="La última ejecución terminó en ${latest_conclusion}."
+            if [ "$latest_conclusion" = "cancelled" ]; then
+              unclaimed=$(unclaimed_reason "$latest_id")
+              if [ -n "$unclaimed" ]; then
+                problem="La última ejecución ${unclaimed}."
+              fi
+            fi
           fi
 
           if [ -z "$problem" ]; then
