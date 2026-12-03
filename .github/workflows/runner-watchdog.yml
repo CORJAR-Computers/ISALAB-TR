@@ -1,0 +1,146 @@
+name: Vigilancia del runner del smoke
+
+# El smoke real corre en el runner self-hosted `isalab-release-win` (SERVCORJAR),
+# una máquina Windows que puede estar apagada. Este workflow corre en un runner
+# hospedado por GitHub (disponible aunque el self-hosted esté caído), revisa el
+# historial de `smoke-real.yml` y abre una incidencia cuando no hay señal; la
+# cierra sola al recuperarse.
+#
+# No se marca en rojo a propósito: el aviso durable es la incidencia, y un
+# workflow fallando todos los días taparía un fallo real del propio watchdog.
+
+on:
+  schedule:
+    # Todos los días a las 10:00 UTC, una hora después del smoke de los lunes.
+    - cron: "0 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  issues: write
+
+concurrency:
+  group: smoke-watchdog
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ¿Hay un smoke reciente y correcto?
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: "Runner del smoke sin señal"
+    steps:
+      - name: Evaluar el historial de smoke-real.yml
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # El smoke es semanal: una semana más un día de gracia.
+          MAX_AGE_DAYS=8
+          # Un smoke tarda menos de una hora; 2 h en cola ya indican que el
+          # runner no está recogiendo jobs.
+          MAX_QUEUE_MINUTES=120
+          WORKFLOW=smoke-real.yml
+
+          # Una sola consulta: la primera ejecución es la más reciente y las
+          # cinco sirven para el resumen que se copia a la incidencia.
+          runs=$(gh run list --workflow="$WORKFLOW" --limit 5 \
+            --json status,conclusion,createdAt,url,event)
+          last_ok=$(gh run list --workflow="$WORKFLOW" --status success --limit 1 \
+            --json createdAt,url)
+
+          latest_status=$(jq -r '.[0].status // "none"' <<<"$runs")
+          latest_conclusion=$(jq -r '.[0].conclusion // ""' <<<"$runs")
+          latest_created=$(jq -r '.[0].createdAt // ""' <<<"$runs")
+          latest_url=$(jq -r '.[0].url // ""' <<<"$runs")
+          last_ok_created=$(jq -r '.[0].createdAt // ""' <<<"$last_ok")
+          last_ok_url=$(jq -r '.[0].url // ""' <<<"$last_ok")
+
+          # Una fecha vacía no debe abortar el script con `set -e`.
+          to_epoch() {
+            if [ -n "$1" ]; then date -u -d "$1" +%s; else echo 0; fi
+          }
+
+          now=$(date -u +%s)
+          problem=""
+
+          if [ "$latest_status" = "none" ]; then
+            problem="No hay ninguna ejecución registrada de ${WORKFLOW}."
+          elif [ "$latest_status" != "completed" ]; then
+            queued_minutes=$(( (now - $(to_epoch "$latest_created")) / 60 ))
+            if [ "$queued_minutes" -ge "$MAX_QUEUE_MINUTES" ]; then
+              problem="La última ejecución lleva ${queued_minutes} min en estado ${latest_status}: el runner no la está recogiendo."
+            fi
+          elif [ "$latest_conclusion" != "success" ]; then
+            problem="La última ejecución terminó en ${latest_conclusion}."
+          fi
+
+          if [ -z "$problem" ]; then
+            if [ -z "$last_ok_created" ]; then
+              problem="El smoke todavía no ha terminado con éxito ninguna vez."
+            else
+              age_days=$(( (now - $(to_epoch "$last_ok_created")) / 86400 ))
+              if [ "$age_days" -ge "$MAX_AGE_DAYS" ]; then
+                problem="El último smoke correcto tiene ${age_days} días y la cadencia es semanal."
+              fi
+            fi
+          fi
+
+          # `in:title` acota la búsqueda y el filtro exige el título exacto, así
+          # que una incidencia parecida de otra persona no se toca.
+          open_issue=$(gh issue list --state open --search "$TITLE in:title" --limit 20 \
+            --json number,title --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+
+          if [ -z "$problem" ]; then
+            echo "Sin incidencias: último smoke correcto el ${last_ok_created}."
+            if [ -n "$open_issue" ]; then
+              gh issue close "$open_issue" \
+                --comment "El runner volvió a completar un smoke correcto: ${last_ok_url}"
+            fi
+            exit 0
+          fi
+
+          echo "::warning::${problem}"
+
+          runs_table=$(jq -r '.[] | "| \(.createdAt) | \(.event) | \(.status) / \(.conclusion // "—") | [ver](\(.url)) |"' <<<"$runs")
+
+          body=$(cat <<EOF
+          <!-- smoke-watchdog -->
+          **Qué pasa:** ${problem}
+
+          El smoke real corre en el runner self-hosted de SERVCORJAR. Este aviso lo
+          genera un job hospedado por GitHub, así que llega aunque ese runner esté
+          apagado.
+
+          | Dato | Valor |
+          | --- | --- |
+          | Última ejecución | ${latest_status} / ${latest_conclusion:-—} — ${latest_url:-—} |
+          | Último éxito | ${last_ok_created:-nunca} — ${last_ok_url:-—} |
+          | Comprobado (UTC) | $(date -u +"%Y-%m-%d %H:%M") |
+
+          ### Últimas ejecuciones
+
+          | Creada (UTC) | Evento | Estado | |
+          | --- | --- | --- | --- |
+          ${runs_table}
+
+          ### Qué revisar
+
+          1. En SERVCORJAR, comprobar el servicio:
+             \`Get-Service 'actions.runner.CORJAR-Computers-ISALAB-TR.isalab-release-win'\`
+          2. Recuperar la señal: \`gh workflow run smoke-real.yml\`.
+
+          Ver \`docs/release-process.md\` §10. Esta incidencia se cierra sola cuando
+          vuelve a haber un smoke correcto dentro de ${MAX_AGE_DAYS} días.
+          EOF
+          )
+
+          if [ -n "$open_issue" ]; then
+            gh issue edit "$open_issue" --body "$body"
+            echo "Incidencia #${open_issue} actualizada."
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi

@@ -1,15 +1,15 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Dependabot — GitHub Actions + npm
+# Dependabot — GitHub Actions + npm + crates de Rust
 #
-# 1) GitHub Actions: un único PR semanal (grupo `all-actions`) en lugar de
-#    acumular saltos de major como el paso de checkout@v4 / setup-node@v4 a v7
-#    (ver CHANGELOG 0.3.1).
-# 2) npm (frontend): PRs semanales separados por tipo de dependencia
-#    (runtime vs dev) usando `dependency-type`, que Dependabot distingue
-#    gracias al `package-lock.json` trackeado.
+# 1) GitHub Actions: un único PR semanal con todos los menores y parches
+#    (grupo `all-actions`); las majors llegan sueltas, como el paso de
+#    checkout@v4 a v7 (ver CHANGELOG 0.3.1).
+# 2) npm (frontend): PRs separados de runtime y de desarrollo.
+# 3) cargo (src-tauri): todos los menores y parches en un solo PR; las majors
+#    de Tauri se ignoran porque van acopladas a los @tauri-apps/* del frontend.
 #
-# Cada PR dispara el CI (frontend + 208 tests Rust + tauri-build), así que
-# cualquier actualización queda validada antes de poder mergearse.
+# Cada PR dispara el CI, así que cualquier actualización queda validada antes
+# de mergearse. Los tres ecosistemas usan el prefijo `chore(deps)`.
 # ─────────────────────────────────────────────────────────────────────────────
 
 version: 2
@@ -22,6 +22,8 @@ updates:
       time: "09:00"
       timezone: "America/Bogota"
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
     labels:
       - "dependencies"
       - "ci"
@@ -29,8 +31,6 @@ updates:
       all-actions:
         patterns:
           - "*"
-        # Solo menores/parches se agrupan; las majors de actions llegan en
-        # PRs individuales (más fáciles de revisar y validar por el CI).
         update-types:
           - "minor"
           - "patch"
@@ -43,21 +43,20 @@ updates:
       time: "09:30"
       timezone: "America/Bogota"
     open-pull-requests-limit: 10
+    commit-message:
+      prefix: "chore(deps)"
     labels:
       - "dependencies"
     groups:
-      # Dependencias de producción (lo que empaqueta el frontend).
+      # Producción (lo que empaqueta el frontend) y desarrollo (build, test,
+      # lint, tipos). Las majors de ambos (p. ej. React 20) llegan sueltas.
       runtime:
         dependency-type: "production"
-        # Solo menores/parches se agrupan: las majors (p. ej. React 20, zod 5)
-        # vienen en PRs individuales y no bloquean a los menores seguros.
         update-types:
           - "minor"
           - "patch"
-      # Dependencias de desarrollo (build, test, lint, tipos).
       dev:
         dependency-type: "development"
-        # Igual que runtime: majors individuales, menores/parches agrupados.
         update-types:
           - "minor"
           - "patch"
@@ -70,4 +69,34 @@ updates:
       # TypeScript no debe actualizarse a versiones superiores a las soportadas
       # por @typescript-eslint (peer typescript@">=4.8.4 <6.1.0").
       - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: "cargo"
+    directory: "/src-tauri"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "10:00"
+      timezone: "America/Bogota"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+    groups:
+      # El lockfile y el CI validan el conjunto contra Firebird real.
+      rust:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # Tauri acopla los crates con los paquetes @tauri-apps/* del frontend.
+      # Un salto de major (Tauri 3) se hace en su propio PR coordinado.
+      - dependency-name: "tauri"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "tauri-build"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "tauri-plugin-*"
         update-types: ["version-update:semver-major"]

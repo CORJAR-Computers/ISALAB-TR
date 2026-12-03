@@ -21,6 +21,12 @@ on:
 permissions:
   contents: read
 
+# Un solo smoke a la vez: el semanal y un disparo manual comparten el mismo
+# runner y los jobs se encolan en vez de pisarse. Ver runner-watchdog.yml.
+concurrency:
+  group: smoke-real
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   FIREBIRD_VERSION: "5.0.3.1683-0"

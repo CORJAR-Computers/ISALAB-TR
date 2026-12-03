@@ -49,6 +49,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   721 s (−24 %) y de 9,7 GB a 4,5 GB de artefactos. Los backtraces conservan
   nombres y líneas; solo se pierden los locales por variable.
 
+### Internal
+
+- **Vigilancia del runner del smoke**: `runner-watchdog.yml` corre a diario en
+  un runner hospedado y abre o cierra una incidencia según el historial de
+  `smoke-real.yml` (fallo, job encolado más de 2 h o más de 8 días sin un
+  smoke correcto). Un runner apagado deja de pasar desapercibido, y el smoke
+  ya no se pisa consigo mismo si alguien lo lanza a mano.
+- **Dependabot cubre los crates de Rust**: nuevo ecosistema `cargo` en
+  `src-tauri` con menores y parches agrupados, y mensajes `chore(deps)` en
+  los tres ecosistemas. Las majors de Tauri quedan fuera porque van acopladas
+  a los paquetes del frontend.
+
 ### Fixed
 
 - **Un saldo de un céntimo que no contaba como cobrado**: `invoice_balance`

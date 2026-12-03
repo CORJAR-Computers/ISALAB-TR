@@ -249,3 +249,24 @@ El run del tag que falló no deja nada a medias: muere antes de
 con `skipIfReleaseExists: true` (ese flag solo evita pisar un borrador que ya
 existiera). Revisar después con `gh run list --workflow=release.yml` y seguir
 en §5.
+
+### Vigilancia automática del runner
+
+`runner-watchdog.yml` corre todos los días a las 10:00 UTC en un runner
+hospedado por GitHub, precisamente para que funcione cuando el self-hosted está
+apagado. Mira el historial de `smoke-real.yml` y abre (o actualiza) una
+incidencia titulada «Runner del smoke sin señal» cuando:
+
+- la última ejecución falló o lleva más de 2 h en cola,
+- el último smoke correcto tiene 8 días o más (la cadencia es semanal),
+- o nunca ha habido un smoke correcto.
+
+En cuanto vuelve a haber un smoke correcto, la incidencia se cierra sola. El
+job no se marca en rojo: deja un `::warning` en el resumen y usa la incidencia
+como aviso durable, para que un fallo del propio watchdog no se confunda con el
+runner caído. El smoke lleva además `concurrency: smoke-real` para que un
+disparo manual y el semanal se encolen en vez de pisarse en la misma máquina.
+
+Si el repositorio pasa 60 días sin actividad, GitHub desactiva los workflows
+programados (el smoke y el watchdog incluidos); se reactivan desde la pestaña
+Actions con «Enable workflow».
