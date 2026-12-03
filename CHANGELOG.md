@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **Dependencias Rust**: `url` 2.5.9 (`RUSTSEC-2026-0592`, desbordamiento de
+  pila en `Url::origin()`) y `cookie` 0.18.3 (`RUSTSEC-2026-0594`, nonces
+  repetidos al bifurcar el proceso). `curve25519-dalek` 4.1.3 queda como
+  excepción documentada (`--ignore RUSTSEC-2026-0620`): llega por
+  `pdf_signer -> ed25519-dalek 2.x`, que exige la serie 4 y no admite el fix
+  (5.1.0); `pdf_signer` 0.3.3 es la última publicada y aún declara
+  `ed25519-dalek ^2`.
+
 ### Changed
 
 - Los tests de Rust ya no crean y migran una base de datos en cada prueba: un
