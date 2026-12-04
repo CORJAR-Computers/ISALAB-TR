@@ -110,6 +110,25 @@ antes de tocar una base con datos, y en CI la descarga de Firebird pasa a un
   (5.1.0); `pdf_signer` 0.3.3 es la última publicada y aún declara
   `ed25519-dalek ^2`.
 
+- **La cadena criptográfica migrada a las APIs actuales**: `argon2` 0.6
+  ya no recibe el RNG por parámetro —`hash_password` genera el salt de 16
+  bytes con el CSPRNG del sistema— y `PasswordHash` se importa de
+  `argon2::password_hash::phc`, porque el alias de la raíz está deprecado y
+  con `-D warnings` rompe clippy. En el mismo movimiento suben `rand` 0.10
+  (`rand::rng()`), `chacha20poly1305` 0.11, `pbkdf2` 0.13, `sha2` 0.11 y
+  `p12-keystore` 0.4.1 (validación de certificados), y el árbol deja de tener
+  dos `rand_core` enfrentados entre `rand` y `argon2`.
+- **`webpki-root-certs` se queda en 1.0.12** (`RUSTSEC-2026-0383`): la
+  versión superior entra por `tauri-plugin-updater` y vuelve a dejar el árbol
+  con un aviso que no tiene fix compatible. `cargo audit` corre limpio con las
+  excepciones documentadas.
+- **Los plugins de Tauri suben a la vez en npm y en Cargo**: `tauri` 2.13.0,
+  `tauri-build` 2.8.0, `plugin-dialog` 2.9.0, `plugin-opener` 2.7.3,
+  `plugin-process` 2.4.0 y `@tauri-apps/api` 2.13.0, con rangos `~` en el
+  frontend. El CLI aborta con «Found version mismatched Tauri packages» si
+  las dos mitades no coinciden en major/minor, así que una actualización
+  parcial rompe el build del instalador.
+
 ### Changed
 
 - Los tests de Rust ya no crean y migran una base de datos en cada prueba: un
@@ -145,6 +164,20 @@ antes de tocar una base con datos, y en CI la descarga de Firebird pasa a un
   que subir la versión no deja piezas viejas del motor en una máquina
   local), y el paso de PATH deja de duplicar `FIREBIRD_DIR` en `GITHUB_ENV`
   y de imprimir si existe el `fbclient.dll` sin podar.
+
+- **Dependabot no puede desalinear Tauri**: los crates `tauri`,
+  `tauri-build` y `tauri-plugin-*` quedan ignorados en `cargo`, igual que
+  los `@tauri-apps/*` en npm, porque la actualización va acoplada a las dos
+  mitades. Los grupos `vitest` (npm) y `crypto` (cargo) incluyen `major` y
+  se declaran antes que los genéricos, para que una cadena que comparte salto
+  de versión no llegue partida en varios PRs.
+- **El fallback del release instala el target MSVC en el toolchain fijado**:
+  `rust-toolchain.toml` fija 1.100.0, así que instalar «stable» con el target
+  dejaba la compilación cruzada sin él («Target x86_64-pc-windows-msvc is not
+  installed»); el canal se lee del propio archivo y se verifica antes de
+  compilar. La caché de Firebird se comprueba antes de podarla, y el bump de
+  versión del proceso de release usa `npm version` en vez de `sed` sobre el
+  lock.
 
 ## [1.3.0] - 2026-11-21
 
