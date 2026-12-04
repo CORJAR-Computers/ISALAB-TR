@@ -30,7 +30,7 @@ use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use pbkdf2::pbkdf2_hmac;
-use rand::RngCore;
+use rand::Rng;
 use sha2::Sha256;
 
 use crate::error::AppError;
@@ -111,7 +111,7 @@ pub fn set_shared_password(password: &str) {
 /// Genera un salt aleatorio para la clave compartida.
 pub fn random_salt() -> [u8; SALT_LEN] {
     let mut salt = [0u8; SALT_LEN];
-    rand::thread_rng().fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut salt);
     salt
 }
 
@@ -171,7 +171,7 @@ pub fn encrypt_shared(plaintext: &str, salt: &[u8]) -> Result<String, AppError> 
         .map_err(|_| AppError::Internal("Clave de cifrado inválida".into()))?;
 
     let mut nonce_bytes = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    rand::rng().fill_bytes(&mut nonce_bytes);
     let ciphertext = cipher
         .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
         .map_err(|_| AppError::Internal("No se pudo cifrar el secreto compartido".into()))?;

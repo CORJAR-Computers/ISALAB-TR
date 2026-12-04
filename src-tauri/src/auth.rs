@@ -5,13 +5,23 @@
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
-use rand::rngs::OsRng;
+use rand::Rng;
 
 use crate::error::AppError;
 
+/// Longitud del salt de Argon2 (recomendación de la RFC 9106: 16 bytes).
+const SALT_LEN: usize = 16;
+
 /// Genera un hash Argon2id con salt aleatorio.
 pub fn hash_password(password: &str) -> Result<String, AppError> {
-    let salt = SaltString::generate(&mut OsRng);
+    // El salt lo genera el CSPRNG del sistema y se codifica en base64, que es
+    // el formato que Argon2 espera dentro del hash PHC. `SaltString::generate`
+    // no sirve con rand 0.10: exige `CryptoRngCore` de rand_core 0.6 y el
+    // `ThreadRng` actual implementa rand_core 0.10.
+    let mut salt_bytes = [0u8; SALT_LEN];
+    rand::rng().fill_bytes(&mut salt_bytes);
+    let salt = SaltString::encode_b64(&salt_bytes)
+        .map_err(|e| AppError::Internal(format!("Error al generar el salt: {e}")))?;
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .map(|h| h.to_string())
