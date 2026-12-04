@@ -42,7 +42,7 @@ specta-typescript = "0.0.12"
 # ---- Firebird 5 Embedded ----
 # `dynamic_loading` localiza fbclient.dll en tiempo de ejecución (bundled en
 # src-tauri/binaries/firebird/). Sin `linking` para no requerir la lib en build.
-rsfbclient = { version = "0.27", default-features = false, features = ["dynamic_loading"] }
+rsfbclient = { version = "0.30", default-features = false, features = ["dynamic_loading"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
