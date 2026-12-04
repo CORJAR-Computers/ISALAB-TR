@@ -29,7 +29,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Mismo artefacto y mismo checksum que ci.yml y release.yml.
   FIREBIRD_VERSION: "5.0.3.1683-0"
+  FIREBIRD_ZIP_SHA256: "3e3c38fde46ff1d73cb964c1422a4535892bd2a8e5b6ea692685639a225cf3bd"
   FIREBIRD_DIR: ${{ github.workspace }}\firebird5
 
 jobs:
@@ -62,20 +64,12 @@ jobs:
           if (-not $bash) { throw "bash.exe no encontrado en el runner." }
           Split-Path $bash -Parent | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      # El ZIP se verifica por SHA256 antes de expandirse (mismo script que
+      # ci.yml y release.yml) y el árbol queda en el PATH del job.
       - name: Download Firebird 5 Embedded
         shell: pwsh
         run: |
-          $url = "https://github.com/FirebirdSQL/firebird/releases/download/v5.0.3/Firebird-5.0.3.1683-0-windows-x64.zip"
-          $zip = "$env:TEMP\firebird5.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-          Expand-Archive -Path $zip -DestinationPath "$env:GITHUB_WORKSPACE\firebird5_tmp" -Force
-          $dll = Get-ChildItem "$env:GITHUB_WORKSPACE\firebird5_tmp" -Recurse -Filter fbclient.dll | Select-Object -First 1
-          if (-not $dll) { throw "fbclient.dll no se encontró en el ZIP de Firebird" }
-          $src = Split-Path $dll.FullName -Parent
-          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\firebird5" | Out-Null
-          Copy-Item "$src\*" -Destination "$env:GITHUB_WORKSPACE\firebird5" -Recurse -Force
-          Remove-Item "$env:GITHUB_WORKSPACE\firebird5_tmp" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item $zip -Force
+          ./scripts/fetch-firebird.ps1 -Destination "$env:GITHUB_WORKSPACE\firebird5"
           "$env:GITHUB_WORKSPACE\firebird5" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "FIREBIRD_DIR=$env:GITHUB_WORKSPACE\firebird5" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 

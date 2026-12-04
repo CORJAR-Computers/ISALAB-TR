@@ -24,6 +24,15 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Artefacto de Firebird 5 Embedded. El tag de la release (v5.0.3) es la
+  # versión sin la revisión de build («1683-0») y el checksum fija el ZIP
+  # exacto que se descarga. La clave de caché y los dos jobs que usan el motor
+  # derivan de aquí.
+  # GitHub no comparte variables entre workflows, así que este par también
+  # está en release.yml y smoke-real.yml: subir de versión son estas dos
+  # líneas en los TRES archivos.
+  FIREBIRD_VERSION: "5.0.3.1683-0"
+  FIREBIRD_ZIP_SHA256: "3e3c38fde46ff1d73cb964c1422a4535892bd2a8e5b6ea692685639a225cf3bd"
 
 # Los pasos que tocan la red externa (npm ci, descarga de Firebird,
 # instalación de Playwright, cargo fetch) van envueltos en nick-fields/retry:
@@ -106,7 +115,6 @@ jobs:
     # algunos tests volverían a fallar solo por la zona.
     env:
       TZ: America/Bogota
-      FIREBIRD_VERSION: "5.0.3.1683-0"
       FIREBIRD_DIR: ${{ github.workspace }}\firebird5
     steps:
       - uses: actions/checkout@v7
@@ -123,6 +131,9 @@ jobs:
           path: ${{ github.workspace }}\firebird5-pristine
           key: firebird-${{ env.FIREBIRD_VERSION }}-windows-x64
 
+      # La descarga vive en scripts/fetch-firebird.ps1: los dos jobs que
+      # necesitan el motor comparten URL, checksum y validación, y el ZIP se
+      # verifica por SHA256 antes de expandirse.
       - name: Download Firebird 5 Embedded (if not cached)
         if: steps.cache-firebird.outputs.cache-hit != 'true'
         uses: nick-fields/retry@v3
@@ -130,22 +141,7 @@ jobs:
           timeout_minutes: 10
           max_attempts: 3
           shell: pwsh
-          command: |
-            $url = "https://github.com/FirebirdSQL/firebird/releases/download/v5.0.3/Firebird-5.0.3.1683-0-windows-x64.zip"
-            $zip = "$env:TEMP\firebird5.zip"
-            Write-Host "Downloading Firebird 5 from $url ..."
-            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-            Expand-Archive -Path $zip -DestinationPath "$env:GITHUB_WORKSPACE\firebird5_tmp" -Force
-            # El ZIP no tiene carpeta envolvente única: se localiza fbclient.dll
-            # (raíz o subcarpeta) y se copia su árbol completo a firebird5-pristine.
-            $dll = Get-ChildItem "$env:GITHUB_WORKSPACE\firebird5_tmp" -Recurse -Filter fbclient.dll | Select-Object -First 1
-            if (-not $dll) { throw "fbclient.dll no se encontró en el ZIP de Firebird" }
-            $src = Split-Path $dll.FullName -Parent
-            New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\firebird5-pristine" | Out-Null
-            Copy-Item "$src\*" -Destination "$env:GITHUB_WORKSPACE\firebird5-pristine" -Recurse -Force
-            Remove-Item "$env:GITHUB_WORKSPACE\firebird5_tmp" -Recurse -Force -ErrorAction SilentlyContinue
-            Remove-Item $zip -Force
-            Write-Host "fbclient.dll: $(Test-Path "$env:GITHUB_WORKSPACE\firebird5-pristine\fbclient.dll")"
+          command: ./scripts/fetch-firebird.ps1 -Destination "$env:GITHUB_WORKSPACE\firebird5-pristine"
 
       # La poda se aplica a una copia de trabajo, nunca al árbol cacheado: así la
       # caché restaurada está siempre completa y el prune ve lo que espera.
@@ -155,13 +151,13 @@ jobs:
           Remove-Item "$env:GITHUB_WORKSPACE\firebird5" -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:GITHUB_WORKSPACE\firebird5-pristine" "$env:GITHUB_WORKSPACE\firebird5" -Recurse -Force
 
+      # Solo se publica en PATH: FIREBIRD_DIR ya es una variable de entorno del
+      # job, así que repetirla en GITHUB_ENV no aporta nada.
       - name: Add Firebird to PATH
         shell: pwsh
         run: |
           echo "$env:FIREBIRD_DIR" >> $env:GITHUB_PATH
-          echo "FIREBIRD_DIR=$env:FIREBIRD_DIR" >> $env:GITHUB_ENV
           Write-Host "FIREBIRD_DIR=$env:FIREBIRD_DIR"
-          Write-Host "fbclient.dll exists: $(Test-Path "$env:FIREBIRD_DIR\fbclient.dll")"
 
       # Los tests corren contra el mismo subconjunto embedded que se empaqueta
       # (sin tools de servidor ni docs): si el prune rompiera algo, falla aquí.
@@ -381,30 +377,17 @@ jobs:
           timeout_minutes: 10
           max_attempts: 3
           command: npm ci
+      # El motor embedded está gitignored; se descarga con el mismo script que
+      # el job de backend para que el instalador lo incluya vía
+      # "resources": ["binaries/firebird/**/*"]. El script no borra el
+      # directorio: ahí viven README.md y firebird.conf.example del repo.
       - name: Download Firebird 5 Embedded (bundled runtime)
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 10
           max_attempts: 3
           shell: pwsh
-          command: |
-            # El motor embedded está gitignored; se descarga aquí para que el
-            # instalador lo incluya vía "resources": ["binaries/firebird/**/*"].
-            # El ZIP no tiene carpeta envolvente única: se localiza fbclient.dll
-            # (raíz o subcarpeta) y se copia su árbol completo.
-            $url = "https://github.com/FirebirdSQL/firebird/releases/download/v5.0.3/Firebird-5.0.3.1683-0-windows-x64.zip"
-            $zip = "$env:TEMP\firebird5.zip"
-            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-            Expand-Archive -Path $zip -DestinationPath "$env:GITHUB_WORKSPACE\firebird5_tmp" -Force
-            $dll = Get-ChildItem "$env:GITHUB_WORKSPACE\firebird5_tmp" -Recurse -Filter fbclient.dll | Select-Object -First 1
-            if (-not $dll) { throw "fbclient.dll no se encontró en el ZIP de Firebird" }
-            $src = Split-Path $dll.FullName -Parent
-            $dest = "$env:GITHUB_WORKSPACE\src-tauri\binaries\firebird"
-            New-Item -ItemType Directory -Force -Path $dest | Out-Null
-            Copy-Item "$src\*" -Destination $dest -Recurse -Force
-            Remove-Item $zip -Force
-            if (-not (Test-Path "$dest\fbclient.dll")) { throw "fbclient.dll no se copió al bundle" }
-            Write-Host "fbclient.dll bundled: $(Test-Path "$dest\fbclient.dll")"
+          command: ./scripts/fetch-firebird.ps1 -Destination "$env:GITHUB_WORKSPACE\src-tauri\binaries\firebird"
       - name: Prune Firebird to embedded subset
         run: node scripts/prune-firebird.mjs
       - name: Build Tauri app

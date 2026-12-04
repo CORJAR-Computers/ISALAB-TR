@@ -20,6 +20,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Artefacto de Firebird 5 Embedded: versión, checksum y URL se definen una
+  # sola vez aquí y los dos jobs (Windows con pwsh, Linux con bash) los
+  # comparten a través de los scripts de scripts/fetch-firebird.*.
+  FIREBIRD_VERSION: "5.0.3.1683-0"
+  FIREBIRD_ZIP_SHA256: "3e3c38fde46ff1d73cb964c1422a4535892bd2a8e5b6ea692685639a225cf3bd"
   # Clave privada de firma de actualizaciones (secreto del repo):
   # sin ella `tauri build` no puede generar los artefactos del updater.
   TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -139,26 +144,12 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # El motor embedded está gitignored; se descarga aquí para que el
+      # instalador lo incluya vía "resources": ["binaries/firebird/**/*"].
+      # El script es el mismo que usa ci.yml (URL y checksum compartidos).
       - name: Download Firebird 5 Embedded (bundled runtime)
         shell: pwsh
-        run: |
-          # El motor embedded está gitignored; se descarga aquí para que el
-          # instalador lo incluya vía "resources": ["binaries/firebird/**/*"].
-          # El ZIP no tiene carpeta envolvente única: se localiza fbclient.dll
-          # (raíz o subcarpeta) y se copia su árbol completo.
-          $url = "https://github.com/FirebirdSQL/firebird/releases/download/v5.0.3/Firebird-5.0.3.1683-0-windows-x64.zip"
-          $zip = "$env:TEMP\firebird5.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-          Expand-Archive -Path $zip -DestinationPath "$env:GITHUB_WORKSPACE\firebird5_tmp" -Force
-          $dll = Get-ChildItem "$env:GITHUB_WORKSPACE\firebird5_tmp" -Recurse -Filter fbclient.dll | Select-Object -First 1
-          if (-not $dll) { throw "fbclient.dll no se encontró en el ZIP de Firebird" }
-          $src = Split-Path $dll.FullName -Parent
-          $dest = "$env:GITHUB_WORKSPACE\src-tauri\binaries\firebird"
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          Copy-Item "$src\*" -Destination $dest -Recurse -Force
-          Remove-Item $zip -Force
-          if (-not (Test-Path "$dest\fbclient.dll")) { throw "fbclient.dll no se copió al bundle" }
-          Write-Host "fbclient.dll bundled: $(Test-Path "$dest\fbclient.dll")"
+        run: ./scripts/fetch-firebird.ps1 -Destination "$env:GITHUB_WORKSPACE\src-tauri\binaries\firebird"
 
       - name: Prune Firebird to embedded subset
         run: node scripts/prune-firebird.mjs
@@ -382,21 +373,12 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # Mismo destino y misma fuente de verdad que el job de Windows, pero en
+      # bash (el runner Linux no tiene pwsh): la URL se deriva de
+      # FIREBIRD_VERSION y el ZIP se verifica con sha256sum antes de expandirlo.
       - name: Download Firebird 5 Embedded (bundled runtime)
         shell: bash
-        run: |
-          url="https://github.com/FirebirdSQL/firebird/releases/download/v5.0.3/Firebird-5.0.3.1683-0-windows-x64.zip"
-          zip="/tmp/firebird5.zip"
-          curl -sSL -o "$zip" "$url"
-          unzip -q "$zip" -d "$GITHUB_WORKSPACE/firebird5_tmp"
-          dll=$(find "$GITHUB_WORKSPACE/firebird5_tmp" -name fbclient.dll | head -1)
-          if [ -z "$dll" ]; then echo "fbclient.dll no encontrado en el ZIP" >&2; exit 1; fi
-          src=$(dirname "$dll")
-          dest="$GITHUB_WORKSPACE/src-tauri/binaries/firebird"
-          mkdir -p "$dest"
-          cp -r "$src"/* "$dest"/
-          rm -f "$zip"
-          test -f "$dest/fbclient.dll" && echo "fbclient.dll bundled: true" || { echo "fbclient.dll no se copió al bundle" >&2; exit 1; }
+        run: bash scripts/fetch-firebird.sh "$GITHUB_WORKSPACE/src-tauri/binaries/firebird"
 
       - name: Prune Firebird to embedded subset
         run: node scripts/prune-firebird.mjs

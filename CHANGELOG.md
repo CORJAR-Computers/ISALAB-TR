@@ -60,6 +60,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `src-tauri` con menores y parches agrupados, y mensajes `chore(deps)` en
   los tres ecosistemas. Las majors de Tauri quedan fuera porque van acopladas
   a los paquetes del frontend.
+- **Firebird se descarga con un solo script y se verifica por SHA256**: los
+  jobs `backend` y `tauri-build` comparten `scripts/fetch-firebird.ps1` en vez
+  de dos copias del mismo bloque de PowerShell; la URL se deriva de
+  `FIREBIRD_VERSION` y el ZIP se contrasta contra `FIREBIRD_ZIP_SHA256` antes
+  de expandirse. `release.yml` (job Windows y fallback Linux, este Ãºltimo con
+  `scripts/fetch-firebird.sh` y `sha256sum`) y `smoke-real.yml` usan la misma
+  pareja versiÃ³n/checksum del env del workflow, asÃ­ que la URL ya no estÃ¡
+  escrita literalmente en cuatro sitios. Los Ã¡rboles `firebird5*` del
+  espacio de trabajo quedan en `.gitignore`, los dos scripts vacÃ­an el
+  destino salvo `README.md` y `firebird.conf.example` (que son del repo, asÃ­
+  que subir la versiÃ³n no deja piezas viejas del motor en una mÃ¡quina
+  local), y el paso de PATH deja de duplicar `FIREBIRD_DIR` en `GITHUB_ENV`
+  y de imprimir si existe el `fbclient.dll` sin podar.
 
 ### Fixed
 
