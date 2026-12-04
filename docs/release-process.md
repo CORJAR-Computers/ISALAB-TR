@@ -9,8 +9,10 @@
 
 - `master` verde en CI (fmt, clippy, tests Rust sobre Firebird real,
   frontend, E2E) y sincronizado con `origin/master`.
-- El job Backend de CI tarda ~1h50m: no taggear sobre un push cuyo CI
-  todavía corre.
+- **No se crea el tag hasta que el CI del commit de release esté verde**
+  (Backend, Frontend y E2E del run de `master`; no el de un push anterior).
+  El tag dispara un build completo y una release, y un tag rojo ya no se
+  retira sin rehacer tag y release. Detalle en §4.
 - Acceso que permita empujar el tag y editar el release (branch protection
   exige los 3 checks; con bypass de admin el push pasa y los checks corren
   después).
@@ -19,8 +21,8 @@
 
 SemVer sobre lo acumulado en `[Unreleased]` del CHANGELOG:
 
-- solo correcciones → patch (`1.1.1`)
-- funcionalidad nueva → minor (`1.2.0`) — v1.1.0 fue minor por las
+- solo correcciones → patch (`1.4.1`)
+- funcionalidad nueva → minor (`1.5.0`) — v1.1.0 fue minor por las
   referencias de referencia manuales
 - cambio incompatible → major
 
@@ -31,34 +33,74 @@ SemVer sobre lo acumulado en `[Unreleased]` del CHANGELOG:
 (este último se reescribe solo con `cargo check`):
 
 ```bash
-sed -i 's/"version": "1.1.0"/"version": "1.2.0"/' package.json package-lock.json src-tauri/tauri.conf.json
-sed -i 's/^version = "1.1.0"/version = "1.2.0"/' src-tauri/Cargo.toml
+# package.json + package-lock.json: solo los dos campos del paquete raíz.
+npm version 1.5.0 --no-git-tag-version --allow-same-version
+
+# Cargo.toml: ancla ^version, porque las dependencias también traen `version =`.
+# tauri.conf.json: el `"version"` del proyecto es único, pero revísalo a mano.
+sed -i 's/^version = "1.4.0"/version = "1.5.0"/' src-tauri/Cargo.toml
+sed -i 's/"version": "1.4.0"/"version": "1.5.0"/' src-tauri/tauri.conf.json
 (cd src-tauri && cargo check -q)
 ```
 
-Verificación: no debe quedar rastro de la versión vieja fuera de historia:
+**No usar `sed` sobre `package-lock.json`** (esta guía lo recomendaba hasta la
+1.4.0). El lock tiene una entrada `"version"` por cada una de las ~540
+dependencias: un `sed` de la versión vieja reescribe también las que
+casualmente coinciden con ella (`tinyexec` y
+`decode-named-character-reference` iban en 1.3.0 cuando el proyecto era
+1.3.0), deja dependencias declaradas con la versión del proyecto y rompe el
+`npm ci` de CI. `npm version` reescribe solo `version` y
+`packages[""].version`. `--allow-same-version` permite repetir el paso si el
+commit de release se rehace.
+
+Verificación: no debe quedar rastro de la versión de origen fuera de
+historia, y el diff del lock debe contener **solo** esas dos líneas (no una
+entrada de dependencia):
 
 ```bash
-grep -rn '"version": "1.1.0"\|^version = "1.1.0"' package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+grep -rn '"version": "1.4.0"\|^version = "1.4.0"' package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml
+git diff package-lock.json
 ```
 
 ## 3. CHANGELOG + texto del popup
 
 - **`CHANGELOG.md`**: convertir `## [Unreleased]` en
-  `## [1.2.0] - YYYY-MM-DD`, con un párrafo-resumen del release arriba
-  (formato de v1.0.0/v1.1.0: negrita inicial, tabla de métricas si aplica).
+  `## [1.5.0] - YYYY-MM-DD`, con un párrafo-resumen del release arriba
+  (formato de v1.3.0/v1.4.0: negrita inicial, tabla de métricas si aplica).
+  En el mismo commit, **volver a abrir una `## [Unreleased]` vacía** justo
+  debajo de `# Changelog` y encima de la sección recién cerrada: es donde se
+  acumula el siguiente release, y sin ella el primero que documente algo
+  tiene que inventarse el hueco.
 - **`.github/updater-notes.md`**: español, **primera línea exactamente
-  `ISALAB 1.2.0`**, una viñeta por novedad (4–6 líneas en total). El
+  `ISALAB 1.5.0`**, una viñeta por novedad (4–6 líneas en total). El
   workflow valida esa primera línea: si quedó vieja, la build usa el texto
-  genérico «ISALAB v1.2.0» y emite un `::warning::` en el resumen del run —
+  genérico «ISALAB v1.5.0» y emite un `::warning::` en el resumen del run —
   la release no se bloquea, pero el popup sale sin detalle.
 
-## 4. Commit de release, tag y push
+## 4. Commit de release, CI verde, tag y push
+
+El tag se crea **después** de que el CI de ese mismo commit esté verde:
 
 ```bash
-git add -A && git commit -m "chore(release): prepare v1.2.0, ..."
-git tag -a v1.2.0 -m "Release v1.2.0"
-git push origin master v1.2.0
+git add -A && git commit -m "chore(release): preparar v1.5.0, ..."
+git push origin master
+
+# Esperar el run de CI de ESE commit y confirmarlo (Backend, Frontend, E2E).
+gh run list --branch master --limit 1
+gh run watch <id-del-run>
+```
+
+**Regla: no se taggea con el CI rojo ni en curso.** `release.yml` no consulta
+el CI: construiría, firmaría y crearía el borrador igual, y quedaría un tag y
+una release sobre un commit que no pasa fmt/clippy/tests, que ya no se puede
+retirar sin rehacer tag y release. Si el CI del commit de release falla, se
+corrige con commits normales y se repite este paso: el tag aún no existe.
+
+Con el run en verde:
+
+```bash
+git tag -a v1.5.0 -m "Release v1.5.0"
+git push origin v1.5.0
 ```
 
 Empujar el **tag** dispara `.github/workflows/release.yml`: build NSIS
@@ -95,7 +137,7 @@ visible, recibe la insignia Latest, y
 a toda la base instalada.
 
 ```bash
-gh release edit v1.2.0 --draft=false
+gh release edit v1.5.0 --draft=false
 npm run verify-updater
 ```
 
@@ -111,7 +153,7 @@ Notas sobre su salida: contra el feed recién publicado y el repo ya con el
 bump, el paso de versión concluye «misma versión» (y valida el resto
 igual); contra un feed viejo concluye «hay actualización». Si el feed
 estuviera roto (404, firma inválida), falla con exit 1 — en ese caso,
-reconvertir el release a borrador (`gh release edit v1.2.0 --draft=true`)
+reconvertir el release a borrador (`gh release edit v1.5.0 --draft=true`)
 deja de exponerlo de inmediato.
 
 ## 7. Post-release
@@ -140,24 +182,28 @@ deja de exponerlo de inmediato.
 git checkout master && git pull
 gh run list --branch master --limit 1
 
-# 1–3. bump, CHANGELOG y popup (ejemplo 1.1.0 → 1.2.0)
-sed -i 's/"version": "1.1.0"/"version": "1.2.0"/' package.json package-lock.json src-tauri/tauri.conf.json
-sed -i 's/^version = "1.1.0"/version = "1.2.0"/' src-tauri/Cargo.toml
+# 1–3. bump, CHANGELOG y popup (ejemplo 1.4.0 → 1.5.0)
+npm version 1.5.0 --no-git-tag-version --allow-same-version
+sed -i 's/^version = "1.4.0"/version = "1.5.0"/' src-tauri/Cargo.toml
+sed -i 's/"version": "1.4.0"/"version": "1.5.0"/' src-tauri/tauri.conf.json
 (cd src-tauri && cargo check -q)
+git diff package-lock.json   # solo las dos líneas del paquete raíz
 $EDITOR CHANGELOG.md .github/updater-notes.md
 
-# 4. commit + tag + push (el tag dispara el build)
-git add -A && git commit -m "chore(release): prepare v1.2.0"
-git tag -a v1.2.0 -m "Release v1.2.0"
-git push origin master v1.2.0
+# 4. commit + push; esperar CI verde del commit; solo entonces tag
+git add -A && git commit -m "chore(release): preparar v1.5.0"
+git push origin master
+gh run list --branch master --limit 1 && gh run watch <id-del-run>
+git tag -a v1.5.0 -m "Release v1.5.0"
+git push origin v1.5.0
 
 # 5. draft: esperar build, notas de página, auditoría del feed
 gh run watch   # workflow Release
-gh release edit v1.2.0 --title "v1.2.0" --notes-file notas-v1.2.0.md
-gh release download v1.2.0 --pattern "latest.json" && cat latest.json
+gh release edit v1.5.0 --title "v1.5.0" --notes-file notas-v1.5.0.md
+gh release download v1.5.0 --pattern "latest.json" && cat latest.json
 
 # 6. publicar y verificar en caliente
-gh release edit v1.2.0 --draft=false
+gh release edit v1.5.0 --draft=false
 npm run verify-updater
 ```
 
@@ -241,7 +287,7 @@ con cargo-xwin y produce el mismo trío de assets (instalador NSIS, `.sig` y
 `latest.json`), sin firma Authenticode de SignPath:
 
 ```bash
-gh workflow run release.yml -f tag=v1.2.0
+gh workflow run release.yml -f tag=v1.5.0
 ```
 
 El run del tag que falló no deja nada a medias: muere antes de
