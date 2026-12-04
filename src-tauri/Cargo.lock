@@ -2844,7 +2844,7 @@ dependencies = [
  "lettre",
  "lopdf 0.44.0",
  "p12-keystore 0.2.1",
- "pbkdf2 0.12.2",
+ "pbkdf2 0.13.0",
  "pdf_signer",
  "printpdf",
  "proptest",
