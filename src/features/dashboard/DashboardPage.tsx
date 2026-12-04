@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { QueryErrorState } from "@/components/query-error-state";
+import { BackupCard } from "./BackupCard";
 import {
   useDashboardStats,
   useSetConsultationStatus,
@@ -382,6 +383,9 @@ export function DashboardPage() {
           }
         />
       </div>
+
+      {/* Copia de seguridad: aviso si la última verificada está vencida */}
+      <BackupCard />
 
       {/* Progreso del laboratorio */}
       <Card className="gap-0 p-0">

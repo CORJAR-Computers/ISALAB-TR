@@ -1,4 +1,5 @@
 export { useDbHealth } from "./use-db-health";
+export { useServerBackupStatus, useCreateBackupNow } from "./use-backup";
 export {
   useSpecies,
   useBreeds,

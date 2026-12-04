@@ -485,6 +485,15 @@ pub fn run() {
             // Supervisor de fuentes de analizadores (carpetas vigiladas) en
             // segundo plano; sondea las fuentes habilitadas cada 3 s.
             crate::sources::start_supervisor(state.pool.clone());
+            // Copia automática (solo modo remoto): un hilo propio comprueba si
+            // la última copia verificada tiene más de 24 h y, si toca, crea y
+            // verifica un `.fbk` en <app_data>/backups con retención. Ni la
+            // ventana ni el arranque esperan a gbak.
+            crate::db::backup::spawn_auto_backup(
+                state.db.clone(),
+                state.pool.clone(),
+                app_data.clone(),
+            );
             app.manage(state);
 
             // Splash screen: la ventana principal arranca oculta; la UI avisa

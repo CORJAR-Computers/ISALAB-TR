@@ -8,6 +8,8 @@
  */
 export {
   useDbHealth,
+  useServerBackupStatus,
+  useCreateBackupNow,
   useSpecies,
   useBreeds,
   useSampleTypes,

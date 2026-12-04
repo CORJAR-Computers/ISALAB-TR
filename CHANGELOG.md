@@ -15,6 +15,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ruta. `gbak.exe` se empaqueta junto a `fbclient.dll`, el runner otorga
   `USE_GBAK_UTILITY` al usuario de la aplicación (Firebird 5 lo exige) y el
   estado del último backup se escribe en `OPS` (antes solo se leía).
+- **Aviso de copia vencida en el panel**: el panel de control muestra la
+  última copia verificada registrada en `OPS` y avisa cuando tiene más de dos
+  días o no hay ninguna. El botón «Copiar ahora» crea el `.fbk` sin pedir
+  carpeta (va a `<app_data>/backups`, junto a las automáticas) y lo verifica
+  por restauración igual que la copia de Ajustes.
+- **Copia automática diaria en modo remoto**: al arrancar, un hilo propio
+  comprueba si la última copia verificada del servidor (automática o hecha a
+  mano desde Ajustes) tiene más de 24 h; si toca, crea un `.fbk` en
+  `<app_data>/backups`, lo restaura para comprobarlo, lo registra en `OPS` y
+  retira las copias automáticas sobrantes (se conservan las 14 últimas). La
+  copia corre fuera del hilo de la UI, y un fallo queda solo en el log: nunca
+  impide abrir la aplicación.
 - **Copia previa obligatoria antes de migrar**: `isalab-migrate` crea y
   verifica un `.fbk` antes de aplicar migraciones sobre una base existente. Si
   `gbak` no está disponible o la copia no restaura, se detiene sin tocar el
@@ -64,13 +76,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   jobs `backend` y `tauri-build` comparten `scripts/fetch-firebird.ps1` en vez
   de dos copias del mismo bloque de PowerShell; la URL se deriva de
   `FIREBIRD_VERSION` y el ZIP se contrasta contra `FIREBIRD_ZIP_SHA256` antes
-  de expandirse. `release.yml` (job Windows y fallback Linux, este Ãºltimo con
+  de expandirse. `release.yml` (job Windows y fallback Linux, este último con
   `scripts/fetch-firebird.sh` y `sha256sum`) y `smoke-real.yml` usan la misma
-  pareja versiÃ³n/checksum del env del workflow, asÃ­ que la URL ya no estÃ¡
-  escrita literalmente en cuatro sitios. Los Ã¡rboles `firebird5*` del
-  espacio de trabajo quedan en `.gitignore`, los dos scripts vacÃ­an el
-  destino salvo `README.md` y `firebird.conf.example` (que son del repo, asÃ­
-  que subir la versiÃ³n no deja piezas viejas del motor en una mÃ¡quina
+  pareja versión/checksum del env del workflow, así que la URL ya no está
+  escrita literalmente en cuatro sitios. Los árboles `firebird5*` del
+  espacio de trabajo quedan en `.gitignore`, los dos scripts vacían el
+  destino salvo `README.md` y `firebird.conf.example` (que son del repo, así
+  que subir la versión no deja piezas viejas del motor en una máquina
   local), y el paso de PATH deja de duplicar `FIREBIRD_DIR` en `GITHUB_ENV`
   y de imprimir si existe el `fbclient.dll` sin podar.
 

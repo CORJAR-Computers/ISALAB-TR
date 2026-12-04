@@ -22,6 +22,7 @@ use std::ffi::OsString;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime};
 
 use rsfbclient::prelude::*;
 use rsfbclient::SimpleConnection;
@@ -453,6 +454,238 @@ pub fn record_last_backup(conn: &mut SimpleConnection, path: &Path) -> Result<()
     Ok(())
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Copia automática al arrancar (solo modo remoto)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Intervalo mínimo entre copias automáticas verificadas.
+pub const AUTO_BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Cuántas copias automáticas se conservan; las más antiguas se borran.
+pub const AUTO_BACKUP_KEEP: usize = 14;
+
+/// Subcarpeta de `app_data` donde viven las copias automáticas.
+pub const AUTO_BACKUP_SUBDIR: &str = "backups";
+
+/// Prefijo de las copias automáticas: la retención solo toca estos archivos,
+/// nunca un `.fbk` que el usuario haya dejado en la carpeta.
+const AUTO_BACKUP_PREFIX: &str = "isalab-";
+
+/// Espera antes de empezar, para no competir con las migraciones ni con el
+/// arranque de la interfaz. El hilo es independiente: la ventana no espera.
+const AUTO_BACKUP_START_DELAY: Duration = Duration::from_secs(20);
+
+/// `true` si el nombre es una copia automática terminada (`isalab-*.fbk`).
+fn is_auto_backup(name: &str) -> bool {
+    name.starts_with(AUTO_BACKUP_PREFIX) && name.ends_with(".fbk")
+}
+
+/// Carpeta de las copias automáticas dentro de `app_data`.
+pub fn auto_backup_dir(app_data: &Path) -> PathBuf {
+    app_data.join(AUTO_BACKUP_SUBDIR)
+}
+
+/// Nombre de una copia nueva (`isalab-AAAAMMDD-HHMMSS.fbk`).
+fn timestamped_name() -> String {
+    format!(
+        "{AUTO_BACKUP_PREFIX}{}.fbk",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    )
+}
+
+/// Ruta de una copia creada desde la app en `<app_data>/backups`.
+///
+/// El botón «Copiar ahora» del panel no pide carpeta: usa la misma que las
+/// copias automáticas, así la retención de las últimas N y el aviso de
+/// caducidad ven todas las copias por igual.
+pub fn default_backup_path(app_data: &Path) -> PathBuf {
+    auto_backup_dir(app_data).join(timestamped_name())
+}
+
+/// Momento de la copia automática más reciente en `dir`.
+fn newest_auto_backup(dir: &Path) -> Option<SystemTime> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| is_auto_backup(&entry.file_name().to_string_lossy()))
+        .filter_map(|entry| entry.metadata().ok()?.modified().ok())
+        .max()
+}
+
+/// Hora de la última copia **verificada** registrada en `OPS`.
+///
+/// Cuenta también la copia manual hecha desde Ajustes: si la clínica copió
+/// ayer a un disco externo, no hace falta otra copia automática hoy.
+fn recorded_backup_at(conn: &mut SimpleConnection) -> Option<SystemTime> {
+    let row: Option<(Option<String>,)> = conn
+        .query_first(
+            "SELECT VALUE_TEXT FROM OPS WHERE KEY_NAME = 'ops.last_backup_file'",
+            (),
+        )
+        .ok()?;
+    let file = row.and_then(|(path,)| path)?;
+    std::fs::metadata(file).ok()?.modified().ok()
+}
+
+/// `true` si toca copiar: no hay copia previa o la última supera el intervalo.
+fn is_due(last: Option<SystemTime>, now: SystemTime) -> bool {
+    match last {
+        None => true,
+        // Si `last` está en el futuro (reloj cambiado) no se fuerza la copia.
+        Some(last) => now
+            .duration_since(last)
+            .map(|age| age >= AUTO_BACKUP_INTERVAL)
+            .unwrap_or(false),
+    }
+}
+
+/// Borra las copias automáticas más antiguas cuando sobran de `keep`.
+///
+/// El nombre lleva la fecha (`isalab-AAAAMMDD-HHMMSS`), así que ordenar por
+/// nombre ordena por antigüedad sin depender de la resolución del `mtime`.
+fn prune_backups(dir: &Path, keep: usize) -> usize {
+    let mut names: Vec<String> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| is_auto_backup(name))
+            .collect(),
+        Err(_) => return 0,
+    };
+    names.sort_unstable_by(|a, b| b.cmp(a));
+
+    let mut removed = 0;
+    for name in names.into_iter().skip(keep) {
+        if std::fs::remove_file(dir.join(name)).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Crea y verifica una copia si la última tiene más de `AUTO_BACKUP_INTERVAL`.
+///
+/// Devuelve `Ok(None)` cuando no toca copiar o la base es embedded (ahí el
+/// archivo lo mantiene abierto la app y `gbak` no podría leerlo). Los errores
+/// son para el log: la app nunca debe fallar al arrancar por una copia.
+pub fn run_auto_backup(
+    cfg: &DbConfig,
+    pool: &super::DbPool,
+    dir: &Path,
+) -> Result<Option<BackupArtifact>, AppError> {
+    if cfg.mode != DbMode::Remote {
+        return Ok(None);
+    }
+
+    std::fs::create_dir_all(dir).map_err(|e| {
+        AppError::Internal(format!(
+            "No se pudo crear la carpeta de copias {}: {e}",
+            dir.display()
+        ))
+    })?;
+
+    // Restos de una copia interrumpida: un `.fbk.part` nunca es una copia
+    // válida y no debe impedir la de hoy.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(AUTO_BACKUP_PREFIX) && name.ends_with(".fbk.part") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    // Sin base no se intenta: gbak fallaría en cada arranque sin servidor y el
+    // log se llenaría de ruido. El banner de la UI ya explica qué pasa.
+    let mut pooled = pool.acquire()?;
+
+    let now = SystemTime::now();
+    let last = match (newest_auto_backup(dir), recorded_backup_at(pooled.conn())) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    if !is_due(last, now) {
+        return Ok(None);
+    }
+
+    let name = timestamped_name();
+    let dest = dir.join(&name);
+    // gbak escribe el archivo directamente: el intermedio no se llama `.fbk`,
+    // así que un corte a mitad no deja una copia con nombre válido.
+    let part = dir.join(format!("{name}.part"));
+
+    logging::info(
+        "backup",
+        &format!(
+            "copia automática: última verificada hace más de 24 h, creando {}",
+            dest.display()
+        ),
+    );
+
+    let artifact = create_backup(cfg, &part)?;
+
+    if let Err(e) = verify_backup(cfg, &part) {
+        let _ = std::fs::remove_file(&part);
+        return Err(AppError::Db(format!(
+            "la copia automática se creó pero no restaura; se descartó: {e}"
+        )));
+    }
+
+    std::fs::rename(&part, &dest).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        AppError::Internal(format!(
+            "No se pudo publicar la copia {}: {e}",
+            dest.display()
+        ))
+    })?;
+
+    let size_bytes = std::fs::metadata(&dest)
+        .map(|m| m.len())
+        .unwrap_or(artifact.size_bytes);
+
+    if let Err(e) = record_last_backup(pooled.conn(), &dest) {
+        logging::warn(
+            "backup",
+            &format!("no se pudo registrar la copia automática en OPS: {e}"),
+        );
+    }
+
+    let removed = prune_backups(dir, AUTO_BACKUP_KEEP);
+    logging::info(
+        "backup",
+        &format!(
+            "copia automática verificada en {} ({size_bytes} bytes, {removed} antigua(s) retirada(s))",
+            dest.display()
+        ),
+    );
+
+    Ok(Some(BackupArtifact {
+        path: dest,
+        size_bytes,
+    }))
+}
+
+/// Lanza la copia automática en un hilo propio: el arranque de la ventana no
+/// espera a `gbak` ni a la restauración de comprobación.
+pub fn spawn_auto_backup(cfg: DbConfig, pool: super::DbPool, app_data: PathBuf) {
+    std::thread::spawn(move || {
+        std::thread::sleep(AUTO_BACKUP_START_DELAY);
+        let dir = auto_backup_dir(&app_data);
+        match run_auto_backup(&cfg, &pool, &dir) {
+            Ok(Some(artifact)) => logging::info(
+                "backup",
+                &format!(
+                    "copia automática lista: {} ({} bytes)",
+                    artifact.path.display(),
+                    artifact.size_bytes
+                ),
+            ),
+            Ok(None) => {}
+            Err(e) => logging::warn("backup", &format!("copia automática omitida: {e}")),
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,5 +819,55 @@ mod tests {
 
         let _ = std::fs::remove_file(&dest);
         cleanup_test_db(&db_path);
+    }
+
+    #[test]
+    fn auto_backup_is_due_only_after_the_interval() {
+        let now = SystemTime::now();
+        assert!(is_due(None, now), "sin copia previa siempre toca copiar");
+        assert!(!is_due(Some(now - Duration::from_secs(60 * 60)), now));
+        assert!(is_due(Some(now - Duration::from_secs(25 * 60 * 60)), now));
+        // Reloj movido hacia atrás: no se dispara una copia por eso.
+        assert!(!is_due(Some(now + Duration::from_secs(60 * 60)), now));
+    }
+
+    #[test]
+    fn auto_backup_does_nothing_in_embedded_mode() {
+        let dir = std::env::temp_dir().join(format!("isalab_auto_embedded_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let cfg = DbConfig::embedded(PathBuf::from("isalab.fdb"), PathBuf::from("fbclient.dll"));
+        let pool = crate::db::DbPool::empty();
+        assert!(run_auto_backup(&cfg, &pool, &dir)
+            .expect("embedded no debe intentar copiar")
+            .is_none());
+        assert!(!dir.exists(), "no debe crear la carpeta en modo local");
+    }
+
+    #[test]
+    fn retention_keeps_the_newest_copies_and_leaves_foreign_files() {
+        let dir = std::env::temp_dir().join(format!("isalab_retention_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        for stamp in ["20261201-010000", "20261202-010000", "20261203-010000"] {
+            std::fs::write(dir.join(format!("isalab-{stamp}.fbk")), b"copia").unwrap();
+        }
+        // Archivos que la retención no debe tocar: una copia del usuario y un
+        // resto interrumpido de una copia automática.
+        std::fs::write(dir.join("manual.fbk"), b"del usuario").unwrap();
+        std::fs::write(dir.join("isalab-20261204-010000.fbk.part"), b"a medias").unwrap();
+
+        assert_eq!(prune_backups(&dir, 2), 1);
+        assert!(!dir.join("isalab-20261201-010000.fbk").exists());
+        assert!(dir.join("isalab-20261202-010000.fbk").exists());
+        assert!(dir.join("isalab-20261203-010000.fbk").exists());
+        assert!(
+            dir.join("manual.fbk").exists(),
+            "no debe borrar copias ajenas"
+        );
+        assert!(dir.join("isalab-20261204-010000.fbk.part").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

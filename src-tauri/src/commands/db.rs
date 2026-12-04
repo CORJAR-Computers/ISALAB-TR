@@ -391,9 +391,14 @@ pub fn get_backup_support(state: State<'_, AppState>) -> BackupSupport {
 /// La verificación no es opcional: una copia que no se puede restaurar no es
 /// una copia. Si la restauración falla, el archivo queda en disco (para poder
 /// analizarlo) pero el comando devuelve el error con esa ruta.
+///
+/// Con `dest_path` vacío (botón «Copiar ahora» del panel) la copia va a
+/// `<app_data>/backups`, la misma carpeta que las automáticas: la retención y
+/// el aviso de caducidad ven todas las copias por igual.
 #[tauri::command]
 #[specta::specta]
 pub async fn create_database_backup(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     dest_path: String,
 ) -> Result<DatabaseBackup, AppError> {
@@ -408,12 +413,15 @@ pub async fn create_database_backup(
         ));
     }
 
-    let dest = PathBuf::from(dest_path.trim());
-    if dest.as_os_str().is_empty() {
-        return Err(AppError::Validation(
-            "Indique dónde guardar la copia de seguridad".into(),
-        ));
-    }
+    let dest = if dest_path.trim().is_empty() {
+        let app_data = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        crate::db::backup::default_backup_path(&app_data)
+    } else {
+        PathBuf::from(dest_path.trim())
+    };
 
     let cfg = state.db.clone();
     let pool = state.pool.clone();
