@@ -48,6 +48,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   consulta del estado falla (servidor caído), muestra «Sin comprobar» con el
   aviso de que no se pudo comprobar la última copia y no da la copia por
   vencida ni por inexistente.
+- **Un saldo de un céntimo que no contaba como cobrado**: `invoice_balance`
+  comparaba `total - pagado <= 0.01` con `f64` y la resta binaria da
+  `0.0100000000002` cuando quedan justo 0,01 (124.161 de los 399.901 importes
+  posibles entre 1,00 y 4.000,00), así que una factura guardada como `PAGADA`
+  se devolvía como `ABONADA`. Esa frontera hacía fallar ~1 de cada 100
+  corridas del proptest `los_saldos_de_factura_y_caja_cuadran_con_sus_movimientos`
+  (48 casos). El estado, el saldo derivado y las consultas SQL de listado,
+  conteo por estado, cartera y reporte usan ahora la misma comparación en
+  céntimos enteros, y un test determinista cubre el residuo exacto de 0,01.
+- **Fin de cita pasado el último día del mes**: `ends_at` sumaba los días sin
+  mirar el mes, así que una cita de las 23:59 del 30 de noviembre terminaba en
+  `"2026-11-31 00:29:00"` y Firebird rechazaba el INSERT con `conversion error
+  from string`. Ahora rueda mes y año (con febrero bisiesto) y el test de la
+  ventana usa justo las 23:59.
+- **Contraste del texto secundario**: `--muted-foreground` pasa a
+  `oklch(0.47 0.04 260)` en el tema claro. Con 0.52 el login daba 4.17:1 sobre
+  la tarjeta y 3.88:1 sobre el fondo (el umbral es 4.5:1), y
+  `e2e/a11y.spec.ts` tumbaba el job E2E; a veces solo fallaba una de las dos
+  pasadas, rozando 4.48:1 mientras corría el fundido de entrada.
+- Los tests de Rust ya no dejan bases temporales en `%TEMP%`: la conexión de
+  cada prueba se cierra antes de borrar el `.fdb`. En Windows el archivo está
+  bloqueado mientras el motor lo tiene abierto, así que el borrado fallaba en
+  silencio y cada pasada dejaba ~436 ficheros. Además, la conexión de los
+  tests usa un plazo propio de 20 s con reintentos acotados ante errores
+  inmediatos: el timeout de 5 s de la app se agotaba bajo la carga de la
+  suite y hacía fallar uno o dos tests al azar.
 
 ### Security
 
@@ -100,35 +126,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   que subir la versión no deja piezas viejas del motor en una máquina
   local), y el paso de PATH deja de duplicar `FIREBIRD_DIR` en `GITHUB_ENV`
   y de imprimir si existe el `fbclient.dll` sin podar.
-
-### Fixed
-
-- **Un saldo de un céntimo que no contaba como cobrado**: `invoice_balance`
-  comparaba `total - pagado <= 0.01` con `f64` y la resta binaria da
-  `0.0100000000002` cuando quedan justo 0,01 (124.161 de los 399.901 importes
-  posibles entre 1,00 y 4.000,00), así que una factura guardada como `PAGADA`
-  se devolvía como `ABONADA`. Esa frontera hacía fallar ~1 de cada 100
-  corridas del proptest `los_saldos_de_factura_y_caja_cuadran_con_sus_movimientos`
-  (48 casos). El estado, el saldo derivado y las consultas SQL de listado,
-  conteo por estado, cartera y reporte usan ahora la misma comparación en
-  céntimos enteros, y un test determinista cubre el residuo exacto de 0,01.
-- **Fin de cita pasado el último día del mes**: `ends_at` sumaba los días sin
-  mirar el mes, así que una cita de las 23:59 del 30 de noviembre terminaba en
-  `"2026-11-31 00:29:00"` y Firebird rechazaba el INSERT con `conversion error
-  from string`. Ahora rueda mes y año (con febrero bisiesto) y el test de la
-  ventana usa justo las 23:59.
-- **Contraste del texto secundario**: `--muted-foreground` pasa a
-  `oklch(0.47 0.04 260)` en el tema claro. Con 0.52 el login daba 4.17:1 sobre
-  la tarjeta y 3.88:1 sobre el fondo (el umbral es 4.5:1), y
-  `e2e/a11y.spec.ts` tumbaba el job E2E; a veces solo fallaba una de las dos
-  pasadas, rozando 4.48:1 mientras corría el fundido de entrada.
-- Los tests de Rust ya no dejan bases temporales en `%TEMP%`: la conexión de
-  cada prueba se cierra antes de borrar el `.fdb`. En Windows el archivo está
-  bloqueado mientras el motor lo tiene abierto, así que el borrado fallaba en
-  silencio y cada pasada dejaba ~436 ficheros. Además, la conexión de los
-  tests usa un plazo propio de 20 s con reintentos acotados ante errores
-  inmediatos: el timeout de 5 s de la app se agotaba bajo la carga de la
-  suite y hacía fallar uno o dos tests al azar.
 
 ## [1.3.0] - 2026-11-21
 
