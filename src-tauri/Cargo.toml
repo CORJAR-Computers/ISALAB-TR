@@ -56,7 +56,7 @@ x509-cert = "0.3.1"
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "pool", "native-tls"] }
 
 # ---- Cifrado de secretos en repositorio (DPAPI + AEAD) ----
-base64 = "0.22"
+base64 = "0.23"
 # AEAD de los secretos compartidos de la clínica (Fase 6) y KDF de la clave
 # derivada de la contraseña de conexión: los 3 PCs descifran los mismos valores.
 chacha20poly1305 = "0.11"
