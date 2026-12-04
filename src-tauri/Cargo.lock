@@ -2876,7 +2876,7 @@ dependencies = [
  "uuid",
  "walkdir",
  "windows-sys 0.59.0",
- "x509-cert 0.2.5",
+ "x509-cert 0.3.1",
  "zip",
 ]
 
@@ -7693,6 +7693,7 @@ dependencies = [
  "const-oid 0.10.2",
  "der 0.8.2",
  "spki 0.8.1",
+ "tls_codec",
 ]
 
 [[package]]

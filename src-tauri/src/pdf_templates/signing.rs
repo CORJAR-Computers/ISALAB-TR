@@ -100,9 +100,11 @@ fn validate_pkcs12_from_bytes(data: &[u8], password: &str) -> Result<ValidationR
         AppError::Validation(format!("No se pudo interpretar el certificado X.509: {e}"))
     })?;
 
-    let tbs = &cert.tbs_certificate;
-    let not_before = tbs.validity.not_before.to_unix_duration().as_secs();
-    let not_after = tbs.validity.not_after.to_unix_duration().as_secs();
+    // Desde x509-cert 0.3 el TBS solo se lee por sus accessors (los campos de
+    // `CertificateInner` son privados).
+    let tbs = cert.tbs_certificate();
+    let not_before = tbs.validity().not_before.to_unix_duration().as_secs();
+    let not_after = tbs.validity().not_after.to_unix_duration().as_secs();
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -110,7 +112,7 @@ fn validate_pkcs12_from_bytes(data: &[u8], password: &str) -> Result<ValidationR
         .unwrap_or(0);
 
     let serial = tbs
-        .serial_number
+        .serial_number()
         .as_bytes()
         .iter()
         .map(|b| format!("{b:02X}"))
