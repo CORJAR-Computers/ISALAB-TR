@@ -50,7 +50,7 @@ zip = "9.8.1"
 walkdir = "2.5.0"
 pdf_signer = "0.3.3"
 p12-keystore = "0.4.1"
-x509-cert = "0.2.5"
+x509-cert = "0.3.1"
 
 # ---- Notificaciones por email (SMTP) ----
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "pool", "native-tls"] }
