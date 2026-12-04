@@ -4,9 +4,16 @@
 # 1) GitHub Actions: un único PR semanal con todos los menores y parches
 #    (grupo `all-actions`); las majors llegan sueltas, como el paso de
 #    checkout@v4 a v7 (ver CHANGELOG 0.3.1).
-# 2) npm (frontend): PRs separados de runtime y de desarrollo.
+# 2) npm (frontend): PRs separados de runtime y de desarrollo. vitest y
+#    @vitest/* van en su propio grupo porque el core y @vitest/coverage-v8
+#    tienen que subir en el mismo PR o `npm ci` no resuelve.
 # 3) cargo (src-tauri): todos los menores y parches en un solo PR; las majors
 #    de Tauri se ignoran porque van acopladas a los @tauri-apps/* del frontend.
+#    La cadena criptográfica (rand, argon2, password-hash, pbkdf2, sha2,
+#    digest, chacha20poly1305) va en su propio grupo, majors incluidas.
+#
+# Los grupos se evalúan en orden y cada dependencia cae en el primero que
+# encaja: los grupos específicos van antes que los genéricos (*, runtime, dev).
 #
 # Cada PR dispara el CI, así que cualquier actualización queda validada antes
 # de mergearse. Los tres ecosistemas usan el prefijo `chore(deps)`.
@@ -48,6 +55,16 @@ updates:
     labels:
       - "dependencies"
     groups:
+      # vitest 5 llegó partido (core y @vitest/coverage-v8 como dos PRs que no
+      # podían mergearse por separado). Van juntos, majors incluidas.
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
       # Producción (lo que empaqueta el frontend) y desarrollo (build, test,
       # lint, tipos). Las majors de ambos (p. ej. React 20) llegan sueltas.
       runtime:
@@ -84,6 +101,23 @@ updates:
     labels:
       - "dependencies"
     groups:
+      # La cadena criptográfica se mueve en bloque: rand, argon2 y
+      # password-hash comparten saltos de major (rand 0.10, argon2 0.6) y
+      # chacha20poly1305/pbkdf2/sha2/digest también (pbkdf2 0.13 no compila
+      # sin sha2 0.11). Por separado llegan partidos y con el build roto.
+      crypto:
+        patterns:
+          - "rand"
+          - "argon2"
+          - "password-hash"
+          - "pbkdf2"
+          - "sha2"
+          - "digest"
+          - "chacha20poly1305"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
       # El lockfile y el CI validan el conjunto contra Firebird real.
       rust:
         patterns:
