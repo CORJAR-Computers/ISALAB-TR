@@ -49,7 +49,7 @@ tauri-plugin-process = "2"
 zip = "9.8.1"
 walkdir = "2.5.0"
 pdf_signer = "0.3.3"
-p12-keystore = "0.2.1"
+p12-keystore = "0.4.1"
 x509-cert = "0.2.5"
 
 # ---- Notificaciones por email (SMTP) ----
