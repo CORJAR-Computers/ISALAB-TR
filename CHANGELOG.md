@@ -4,7 +4,24 @@ All notable changes to ISALAB will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.4.0] - 2026-12-04
+
+### 🎯 Release Summary
+
+La 1.4 convierte la copia de seguridad en una copia de verdad: `gbak` escribe
+un `.fbk` y la app lo restaura al momento en un temporal para comprobar el
+esquema y los conteos, una copia que no restaura se reporta como error y nunca
+se da por buena, y el panel muestra la última copia verificada y avisa a los
+dos días. El respaldo deja de depender del usuario: en modo remoto corre solo
+al arrancar y conserva las 14 últimas, el migrador exige una copia verificada
+antes de tocar una base con datos, y en CI la descarga de Firebird pasa a un
+único script con checksum compartido por los tres workflows.
+
+| Métrica | v1.3.0 | v1.4.0 |
+|--------|-------|-------|
+| Tests Rust (Firebird real) | 435 | 448 |
+| Tests frontend | 180 | 222 |
+| E2E Playwright | 41 | 58 |
 
 ### Added
 

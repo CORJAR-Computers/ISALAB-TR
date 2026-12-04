@@ -1,5 +1,6 @@
-ISALAB 1.3.0
-• Nuevo: la actualización de una base con datos (facturas, pagos y caja) queda probada antes de publicar, incluida la repetición del migrador.
-• Nuevo: los recibos y los cierres de caja se verifican por su contenido —número, titular, importes y diferencia de arqueo—, no solo por el nombre del archivo.
-• Mejorado: la app se comprueba también con teclado y lector de pantalla en login, recepción, facturación y caja, y con miles de facturas para que no se vuelva lenta al crecer.
-• Nuevo: cada versión se instala y arranca en un equipo de pruebas antes de llegar a la clínica.
+ISALAB 1.4.0
+• Nuevo: copias de seguridad reales y verificadas desde Ajustes y desde el panel: la app crea el .fbk y lo restaura al momento para comprobar que sirve.
+• Nuevo: copia automática diaria en modo remoto, al arrancar y sin bloquear la ventana; se conservan las 14 últimas.
+• Nuevo: el panel muestra la última copia verificada y avisa si tiene más de dos días, con un botón «Copiar ahora».
+• Nuevo: la base no se migra sin una copia verificada previa; si la copia falla, el proceso se detiene sin tocar el esquema.
+• Mejorado: si el servidor no responde, el panel dice «Sin comprobar» en vez de dar la copia por perdida o vencida.
