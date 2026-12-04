@@ -332,10 +332,28 @@ jobs:
           node-version: 24
           cache: 'npm'
 
+      # El backend fija su toolchain en src-tauri/rust-toolchain.toml (1.100.0)
+      # y rustup lo aplica al ejecutar cargo desde src-tauri/. Instalar «stable»
+      # con el target MSVC no bastaba: el target quedaba en stable y la
+      # compilación usaba 1.100.0, que no lo tenía («Target
+      # x86_64-pc-windows-msvc is not installed» en el fallback de la 1.4.0).
+      # El canal se lee del propio archivo para que no haya dos versiones.
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' src-tauri/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust (target Windows MSVC)
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: x86_64-pc-windows-msvc
+
+      # Falla aquí y no a los diez minutos de compilación si el target no llegó
+      # al toolchain que cargo va a usar.
+      - name: Verify Windows MSVC target on the pinned toolchain
+        run: |
+          rustup target list --installed --toolchain "${{ steps.rust-toolchain.outputs.channel }}"
+          rustup target list --installed --toolchain "${{ steps.rust-toolchain.outputs.channel }}" | grep -qx x86_64-pc-windows-msvc
 
       - name: Install cargo-xwin
         uses: taiki-e/install-action@v2
