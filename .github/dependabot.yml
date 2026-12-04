@@ -7,8 +7,9 @@
 # 2) npm (frontend): PRs separados de runtime y de desarrollo. vitest y
 #    @vitest/* van en su propio grupo porque el core y @vitest/coverage-v8
 #    tienen que subir en el mismo PR o `npm ci` no resuelve.
-# 3) cargo (src-tauri): todos los menores y parches en un solo PR; las majors
-#    de Tauri se ignoran porque van acopladas a los @tauri-apps/* del frontend.
+# 3) cargo (src-tauri): todos los menores y parches en un solo PR; los crates
+#    de Tauri se ignoran porque van acoplados en major/minor a los
+#    @tauri-apps/* del frontend y Dependabot no actualiza los dos lados.
 #    La cadena criptográfica (rand, argon2, password-hash, pbkdf2, sha2,
 #    digest, chacha20poly1305) va en su propio grupo, majors incluidas.
 #
@@ -126,11 +127,13 @@ updates:
           - "minor"
           - "patch"
     ignore:
-      # Tauri acopla los crates con los paquetes @tauri-apps/* del frontend.
-      # Un salto de major (Tauri 3) se hace en su propio PR coordinado.
+      # Tauri acopla los crates con los paquetes @tauri-apps/* del frontend en
+      # major/minor: si sube un solo lado, `tauri build` aborta con "version
+      # mismatched Tauri packages" (le pasó al grupo `rust` al subir tauri a
+      # 2.13 y dialog a 2.9 mientras el npm seguía en 2.12/2.8). Como
+      # Dependabot no sabe actualizar los dos ecosistemas a la vez, y el lado
+      # npm ya está congelado más arriba, estos crates se actualizan a mano y
+      # en pareja con su paquete de npm.
       - dependency-name: "tauri"
-        update-types: ["version-update:semver-major"]
       - dependency-name: "tauri-build"
-        update-types: ["version-update:semver-major"]
       - dependency-name: "tauri-plugin-*"
-        update-types: ["version-update:semver-major"]
