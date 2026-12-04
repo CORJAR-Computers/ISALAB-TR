@@ -64,7 +64,7 @@ pbkdf2 = "0.13"
 sha2 = "0.11"
 barcoders = "2.0.0"
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 # `debug = 1` (sin `line-tables-only`) recorta la compilación limpia de los
 # tests un ~24 % (948 s → 721 s, 9,7 → 4,5 GB de `target`) y conserva nombres y
