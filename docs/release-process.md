@@ -316,3 +316,36 @@ disparo manual y el semanal se encolen en vez de pisarse en la misma máquina.
 Si el repositorio pasa 60 días sin actividad, GitHub desactiva los workflows
 programados (el smoke y el watchdog incluidos); se reactivan desde la pestaña
 Actions con «Enable workflow».
+
+## 11. Reetiquetar un tag cuyo release nunca se publicó
+
+Un tag solo es inmutable cuando su release es visible: mientras siga en
+borrador, ninguna instalación lo conoce (`releases/latest` sirve la versión
+anterior) y el build puede rehacerse sobre `master` si quedó atrás. Es el caso
+de la 1.4.0, cuyo borrador se había construido 12 commits antes de `master` y
+salía sin las correcciones de dependencias:
+
+```bash
+# 1. Borrar el borrador y el tag (local y remoto).
+gh release delete v1.4.0 --yes
+git tag -d v1.4.0
+git push origin :refs/tags/v1.4.0
+
+# 2. Tag nuevo sobre el commit de release, ya con el CI verde.
+git tag -a v1.4.0 -m "Release v1.4.0"
+git push origin v1.4.0
+
+# 3. Ese push encola el job nativo en el runner self-hosted. Si la máquina
+#    está apagada el job se queda en cola: cancelarlo antes de lanzar el
+#    fallback, porque si el runner se enciende más tarde ese job reharía la
+#    release y la devolvería a borrador (el fallback usa
+#    skipIfReleaseExists, el job nativo no).
+gh run list --workflow=release.yml --limit 1
+gh run cancel <id-del-run-en-cola>
+
+# 4. Fallback cross-compile y seguir en §5.
+gh workflow run release.yml -f tag=v1.4.0
+```
+
+Nunca se reetiqueta un release **publicado**: los clientes ya validaron el
+`latest.json` con la firma de ese instalador y el feed cambiaría bajo sus pies.
