@@ -31,8 +31,8 @@ chrono = "0.4"
 uuid = { version = "1.0", features = ["v4"] }
 
 # ---- Autenticación (hash de contraseñas) ----
-argon2 = "0.5"
-rand = "0.8"
+argon2 = "0.6"
+rand = "0.10"
 
 # ---- IPC type-safe (genera src/bindings.ts) ----
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
@@ -42,7 +42,7 @@ specta-typescript = "0.0.12"
 # ---- Firebird 5 Embedded ----
 # `dynamic_loading` localiza fbclient.dll en tiempo de ejecución (bundled en
 # src-tauri/binaries/firebird/). Sin `linking` para no requerir la lib en build.
-rsfbclient = { version = "0.27", default-features = false, features = ["dynamic_loading"] }
+rsfbclient = { version = "0.30", default-features = false, features = ["dynamic_loading"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
@@ -50,13 +50,13 @@ zip = "9.8.1"
 walkdir = "2.5.0"
 pdf_signer = "0.3.3"
 p12-keystore = "0.4.1"
-x509-cert = "0.2.5"
+x509-cert = "0.3.1"
 
 # ---- Notificaciones por email (SMTP) ----
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "pool", "native-tls"] }
 
 # ---- Cifrado de secretos en repositorio (DPAPI + AEAD) ----
-base64 = "0.22"
+base64 = "0.23"
 # AEAD de los secretos compartidos de la clínica (Fase 6) y KDF de la clave
 # derivada de la contraseña de conexión: los 3 PCs descifran los mismos valores.
 chacha20poly1305 = "0.11"
@@ -64,7 +64,7 @@ pbkdf2 = "0.13"
 sha2 = "0.11"
 barcoders = "2.0.0"
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 # `debug = 1` (sin `line-tables-only`) recorta la compilación limpia de los
 # tests un ~24 % (948 s → 721 s, 9,7 → 4,5 GB de `target`) y conserva nombres y
@@ -85,7 +85,7 @@ proptest = "1.8.0"
 # Lector de PDF para los tests de contenido (extraer el texto de un PDF real
 # generado por printpdf). Ya viene en el árbol por printpdf/pdf_signer; se
 # declara explícito para no depender de una dependencia transitiva.
-lopdf = "0.44"
+lopdf = "0.47"
 # Desde pdf_signer 0.3 el testkit (PKCS#12 autofirmado y PDF de muestra) está
 # tras una feature. Solo lo usan los tests de firma, así que se activa aquí y
 # no en las dependencias del binario.

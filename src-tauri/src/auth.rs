@@ -3,17 +3,21 @@
 //! En una app de escritorio la verificación se hace contra la tabla USERS
 //! local; el hash nunca sale del dispositivo.
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+// `PasswordHash` vive en `phc` desde password-hash 0.6; el alias antiguo en la
+// raíz del crate está deprecado (y con `-D warnings` eso rompe clippy).
+use argon2::password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
-use rand::rngs::OsRng;
 
 use crate::error::AppError;
 
 /// Genera un hash Argon2id con salt aleatorio.
 pub fn hash_password(password: &str) -> Result<String, AppError> {
-    let salt = SaltString::generate(&mut OsRng);
+    // Sin argumento de salt: password-hash 0.6 genera uno aleatorio de 16 bytes
+    // (el recomendado por la RFC 9106) con el CSPRNG del sistema. Así ya no hay
+    // que pasarle un `OsRng` de rand, que en rand 0.10 usa otro rand_core que el
+    // que espera argon2.
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map(|h| h.to_string())
         .map_err(|e| AppError::Internal(format!("Error al hashear contraseña: {e}")))
 }
