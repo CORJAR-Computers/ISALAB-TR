@@ -23,15 +23,18 @@ export function BackupCard() {
 
   const lastBackupAt = status.data?.lastBackupAt ?? null;
   const ageDays = daysSinceBackup(lastBackupAt);
-  const never = !lastBackupAt && !status.isLoading;
-  const stale = never || (ageDays !== null && ageDays > BACKUP_STALE_DAYS);
+  const never = !lastBackupAt;
+  const days = ageDays === null ? 0 : Math.floor(ageDays);
+  // Una fecha que no se puede leer también avisa: mejor una copia de más que
+  // una tarjeta en verde sin datos detrás.
+  const stale = !status.isLoading && (ageDays === null || ageDays > BACKUP_STALE_DAYS);
 
   const description = status.isLoading
     ? "Comprobando la última copia registrada…"
     : !lastBackupAt
       ? `Sin copias verificadas registradas en esta base. Se recomienda una al menos cada ${BACKUP_STALE_DAYS} días.`
-      : ageDays !== null && ageDays >= 1
-        ? `Última copia verificada: ${formatDateTime(lastBackupAt)} · hace ${Math.floor(ageDays)} día${Math.floor(ageDays) === 1 ? "" : "s"}`
+      : ageDays !== null && days >= 1
+        ? `Última copia verificada: ${formatDateTime(lastBackupAt)} · hace ${days} día${days === 1 ? "" : "s"}`
         : `Última copia verificada: ${formatDateTime(lastBackupAt)} · hoy`;
 
   const handleBackupNow = async () => {
@@ -76,9 +79,7 @@ export function BackupCard() {
           (stale ? (
             <Badge variant="warning">
               <AlertTriangle className="size-3" />
-              {never
-                ? "Sin copia registrada"
-                : `Copia vencida · ${Math.floor(ageDays ?? 0)} días`}
+              {never ? "Sin copia registrada" : `Copia vencida · ${days} días`}
             </Badge>
           ) : (
             <Badge variant="outline" className="text-success">

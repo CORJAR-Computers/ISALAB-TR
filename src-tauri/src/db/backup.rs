@@ -428,19 +428,15 @@ fn count(conn: &mut SimpleConnection, table: &str) -> Result<i64, AppError> {
 /// Es best-effort desde el punto de vista del llamador: la copia ya está hecha
 /// y probada; no poder registrar la fecha no la invalida.
 pub fn record_last_backup(conn: &mut SimpleConnection, path: &Path) -> Result<(), AppError> {
-    let stamp: Option<(String,)> = conn
-        .query_first(
-            "SELECT CAST(CURRENT_TIMESTAMP AS VARCHAR(30)) FROM RDB$DATABASE",
-            (),
-        )
-        .map_err(AppError::from)?;
-    let stamp = stamp.map(|(s,)| s).unwrap_or_default();
     let file = path.to_string_lossy().to_string();
 
+    // La fecha la pone el servidor y se guarda como texto en `VALUE_TEXT`, el
+    // mismo formato que lee el panel (`AAAA-MM-DD HH:MM:SS.0000`).
     conn.execute(
         "UPDATE OR INSERT INTO OPS (KEY_NAME, VALUE_TEXT, UPDATED_AT)
-         VALUES ('ops.last_backup_at', ?, CURRENT_TIMESTAMP) MATCHING (KEY_NAME)",
-        (stamp.as_str(),),
+         VALUES ('ops.last_backup_at', CAST(CURRENT_TIMESTAMP AS VARCHAR(30)), CURRENT_TIMESTAMP)
+         MATCHING (KEY_NAME)",
+        (),
     )
     .map_err(AppError::from)?;
 
@@ -500,6 +496,18 @@ fn timestamped_name() -> String {
 /// caducidad ven todas las copias por igual.
 pub fn default_backup_path(app_data: &Path) -> PathBuf {
     auto_backup_dir(app_data).join(timestamped_name())
+}
+
+/// Ruta de trabajo de una copia: `<destino>.part`.
+///
+/// `gbak` escribe ahí y solo se renombra al `.fbk` definitivo cuando la
+/// restauración de prueba pasa, así que un corte a mitad o una copia que no
+/// restaura nunca deja un `.fbk` con nombre válido: no cuenta como reciente ni
+/// la retención la ve como copia.
+pub fn part_path(dest: &Path) -> PathBuf {
+    let mut os = dest.as_os_str().to_os_string();
+    os.push(".part");
+    PathBuf::from(os)
 }
 
 /// Momento de la copia automática más reciente en `dir`.
@@ -565,16 +573,12 @@ fn prune_backups(dir: &Path, keep: usize) -> usize {
 
 /// Crea y verifica una copia si la última tiene más de `AUTO_BACKUP_INTERVAL`.
 ///
-/// Devuelve `Ok(None)` cuando no toca copiar o la base es embedded (ahí el
-/// archivo lo mantiene abierto la app y `gbak` no podría leerlo). Los errores
-/// son para el log: la app nunca debe fallar al arrancar por una copia.
-pub fn run_auto_backup(
-    cfg: &DbConfig,
-    pool: &super::DbPool,
-    dir: &Path,
-) -> Result<Option<BackupArtifact>, AppError> {
+/// No hace nada cuando no toca copiar o la base es embedded (ahí el archivo lo
+/// mantiene abierto la app y `gbak` no podría leerlo). Los errores son para el
+/// log: la app nunca debe fallar al arrancar por una copia.
+pub fn run_auto_backup(cfg: &DbConfig, pool: &super::DbPool, dir: &Path) -> Result<(), AppError> {
     if cfg.mode != DbMode::Remote {
-        return Ok(None);
+        return Ok(());
     }
 
     std::fs::create_dir_all(dir).map_err(|e| {
@@ -595,24 +599,21 @@ pub fn run_auto_backup(
         }
     }
 
-    // Sin base no se intenta: gbak fallaría en cada arranque sin servidor y el
-    // log se llenaría de ruido. El banner de la UI ya explica qué pasa.
-    let mut pooled = pool.acquire()?;
-
     let now = SystemTime::now();
-    let last = match (newest_auto_backup(dir), recorded_backup_at(pooled.conn())) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (a, b) => a.or(b),
+    // Sin base no se intenta: gbak fallaría en cada arranque sin servidor y el
+    // log se llenaría de ruido. El banner de la UI ya explica qué pasa. La
+    // conexión se suelta enseguida: `gbak` y la restauración de prueba tardan
+    // minutos y el pool solo tiene cuatro conexiones para toda la interfaz.
+    let last = {
+        let mut pooled = pool.acquire()?;
+        newest_auto_backup(dir).max(recorded_backup_at(pooled.conn()))
     };
     if !is_due(last, now) {
-        return Ok(None);
+        return Ok(());
     }
 
-    let name = timestamped_name();
-    let dest = dir.join(&name);
-    // gbak escribe el archivo directamente: el intermedio no se llama `.fbk`,
-    // así que un corte a mitad no deja una copia con nombre válido.
-    let part = dir.join(format!("{name}.part"));
+    let dest = dir.join(timestamped_name());
+    let part = part_path(&dest);
 
     logging::info(
         "backup",
@@ -622,7 +623,8 @@ pub fn run_auto_backup(
         ),
     );
 
-    let artifact = create_backup(cfg, &part)?;
+    // El tamaño no cambia al renombrar `.part` a `.fbk`.
+    let size_bytes = create_backup(cfg, &part)?.size_bytes;
 
     if let Err(e) = verify_backup(cfg, &part) {
         let _ = std::fs::remove_file(&part);
@@ -639,11 +641,12 @@ pub fn run_auto_backup(
         ))
     })?;
 
-    let size_bytes = std::fs::metadata(&dest)
-        .map(|m| m.len())
-        .unwrap_or(artifact.size_bytes);
-
-    if let Err(e) = record_last_backup(pooled.conn(), &dest) {
+    // La marca de OPS es informativa para el panel: si falla, la copia sigue
+    // siendo válida y solo se pierde la fecha mostrada.
+    let recorded = pool
+        .acquire()
+        .and_then(|mut pooled| record_last_backup(pooled.conn(), &dest));
+    if let Err(e) = recorded {
         logging::warn(
             "backup",
             &format!("no se pudo registrar la copia automática en OPS: {e}"),
@@ -659,10 +662,7 @@ pub fn run_auto_backup(
         ),
     );
 
-    Ok(Some(BackupArtifact {
-        path: dest,
-        size_bytes,
-    }))
+    Ok(())
 }
 
 /// Lanza la copia automática en un hilo propio: el arranque de la ventana no
@@ -670,18 +670,10 @@ pub fn run_auto_backup(
 pub fn spawn_auto_backup(cfg: DbConfig, pool: super::DbPool, app_data: PathBuf) {
     std::thread::spawn(move || {
         std::thread::sleep(AUTO_BACKUP_START_DELAY);
-        let dir = auto_backup_dir(&app_data);
-        match run_auto_backup(&cfg, &pool, &dir) {
-            Ok(Some(artifact)) => logging::info(
-                "backup",
-                &format!(
-                    "copia automática lista: {} ({} bytes)",
-                    artifact.path.display(),
-                    artifact.size_bytes
-                ),
-            ),
-            Ok(None) => {}
-            Err(e) => logging::warn("backup", &format!("copia automática omitida: {e}")),
+        // `run_auto_backup` ya deja el detalle en el log; aquí solo hay que
+        // evitar que un fallo escape del hilo.
+        if let Err(e) = run_auto_backup(&cfg, &pool, &auto_backup_dir(&app_data)) {
+            logging::warn("backup", &format!("copia automática omitida: {e}"));
         }
     });
 }
@@ -838,10 +830,32 @@ mod tests {
 
         let cfg = DbConfig::embedded(PathBuf::from("isalab.fdb"), PathBuf::from("fbclient.dll"));
         let pool = crate::db::DbPool::empty();
-        assert!(run_auto_backup(&cfg, &pool, &dir)
-            .expect("embedded no debe intentar copiar")
-            .is_none());
+        run_auto_backup(&cfg, &pool, &dir).expect("embedded no debe intentar copiar");
         assert!(!dir.exists(), "no debe crear la carpeta en modo local");
+    }
+
+    #[test]
+    fn copies_in_progress_never_count_as_backups() {
+        let dir = std::env::temp_dir().join(format!("isalab_part_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let dest = dir.join("isalab-20261204-010000.fbk");
+        let part = part_path(&dest);
+        assert_eq!(
+            part.file_name().unwrap().to_string_lossy(),
+            "isalab-20261204-010000.fbk.part"
+        );
+
+        std::fs::write(&part, b"a medias").unwrap();
+        assert!(
+            newest_auto_backup(&dir).is_none(),
+            "un .part no puede contar como copia reciente"
+        );
+        assert_eq!(prune_backups(&dir, 0), 0, "la retención no toca .part");
+        assert!(part.exists(), "el .part se conserva para poder analizarlo");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

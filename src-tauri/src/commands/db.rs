@@ -389,8 +389,10 @@ pub fn get_backup_support(state: State<'_, AppState>) -> BackupSupport {
 /// Crea una copia **real** de la base (`.fbk`) y comprueba que restaura.
 ///
 /// La verificación no es opcional: una copia que no se puede restaurar no es
-/// una copia. Si la restauración falla, el archivo queda en disco (para poder
-/// analizarlo) pero el comando devuelve el error con esa ruta.
+/// una copia. `gbak` escribe en `<destino>.part` y solo se renombra al `.fbk`
+/// cuando la restauración pasa, así que una copia fallida nunca cuenta como
+/// reciente (ni retrasa la automática del arranque); el `.part` se queda en
+/// disco para poder analizarlo y el comando devuelve el error con esa ruta.
 ///
 /// Con `dest_path` vacío (botón «Copiar ahora» del panel) la copia va a
 /// `<app_data>/backups`, la misma carpeta que las automáticas: la retención y
@@ -429,10 +431,19 @@ pub async fn create_database_backup(
     // `gbak` y la restauración pueden tardar minutos con una base grande: se
     // ejecutan en un hilo bloqueante para no congelar la ventana.
     tauri::async_runtime::spawn_blocking(move || -> Result<DatabaseBackup, AppError> {
-        let artifact = crate::db::backup::create_backup(&cfg, &dest)?;
-        let report = crate::db::backup::verify_backup(&cfg, &dest).map_err(|e| {
+        let part = crate::db::backup::part_path(&dest);
+        let artifact = crate::db::backup::create_backup(&cfg, &part)?;
+        let report = crate::db::backup::verify_backup(&cfg, &part).map_err(|e| {
             AppError::Db(format!(
                 "La copia se creó en {} pero no se pudo restaurar: {e}",
+                part.display()
+            ))
+        })?;
+
+        std::fs::rename(&part, &dest).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            AppError::Internal(format!(
+                "No se pudo publicar la copia {}: {e}",
                 dest.display()
             ))
         })?;
