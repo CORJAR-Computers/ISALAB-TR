@@ -172,8 +172,11 @@ pub fn encrypt_shared(plaintext: &str, salt: &[u8]) -> Result<String, AppError> 
 
     let mut nonce_bytes = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    // `Nonce::from_slice` está deprecado desde aead 0.6: el nonce se construye
+    // a partir del array de tamaño fijo, que es el que exige el tipo.
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+        .encrypt(&nonce, plaintext.as_bytes())
         .map_err(|_| AppError::Internal("No se pudo cifrar el secreto compartido".into()))?;
 
     let mut packed = Vec::with_capacity(12 + ciphertext.len());
@@ -207,8 +210,14 @@ pub fn decrypt_shared(stored: &str, salt: &[u8]) -> Result<Option<String>, AppEr
     let cipher = ChaCha20Poly1305::new_from_slice(&key)
         .map_err(|_| AppError::Internal("Clave de cifrado inválida".into()))?;
     let (nonce_bytes, ciphertext) = packed.split_at(12);
+    // La longitud ya está comprobada arriba (`packed.len() >= 12`), así que el
+    // array de 12 bytes no puede fallar salvo por un bug propio.
+    let nonce_bytes: [u8; 12] = nonce_bytes
+        .try_into()
+        .map_err(|_| AppError::Internal("Secreto almacenado corrupto (nonce inválido)".into()))?;
+    let nonce = Nonce::from(nonce_bytes);
     let plaintext = cipher
-        .decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
+        .decrypt(&nonce, ciphertext)
         .map_err(|_| {
             AppError::Internal(
                 "No se pudo descifrar el secreto compartido: ¿cambió la contraseña de conexión a la base? Vuelve a guardar la clave en Ajustes.".into(),
