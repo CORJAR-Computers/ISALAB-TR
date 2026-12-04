@@ -1,4 +1,10 @@
-import { AlertTriangle, CheckCircle2, DatabaseBackup, Loader2 } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CircleHelp,
+  DatabaseBackup,
+  Loader2,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,17 +31,23 @@ export function BackupCard() {
   const ageDays = daysSinceBackup(lastBackupAt);
   const never = !lastBackupAt;
   const days = ageDays === null ? 0 : Math.floor(ageDays);
+  // Con la consulta caída no hay dato: ni «sin copia» ni «vencida», porque no
+  // se sabe. La tarjeta lo dice y no avisa.
+  const failed = status.isError;
   // Una fecha que no se puede leer también avisa: mejor una copia de más que
   // una tarjeta en verde sin datos detrás.
-  const stale = !status.isLoading && (ageDays === null || ageDays > BACKUP_STALE_DAYS);
+  const stale =
+    !status.isLoading && !failed && (ageDays === null || ageDays > BACKUP_STALE_DAYS);
 
   const description = status.isLoading
     ? "Comprobando la última copia registrada…"
-    : !lastBackupAt
-      ? `Sin copias verificadas registradas en esta base. Se recomienda una al menos cada ${BACKUP_STALE_DAYS} días.`
-      : ageDays !== null && days >= 1
-        ? `Última copia verificada: ${formatDateTime(lastBackupAt)} · hace ${days} día${days === 1 ? "" : "s"}`
-        : `Última copia verificada: ${formatDateTime(lastBackupAt)} · hoy`;
+    : failed
+      ? "No se pudo comprobar la última copia: el servidor no responde. No se sabe si está al día."
+      : !lastBackupAt
+        ? `Sin copias verificadas registradas en esta base. Se recomienda una al menos cada ${BACKUP_STALE_DAYS} días.`
+        : ageDays !== null && days >= 1
+          ? `Última copia verificada: ${formatDateTime(lastBackupAt)} · hace ${days} día${days === 1 ? "" : "s"}`
+          : `Última copia verificada: ${formatDateTime(lastBackupAt)} · hoy`;
 
   const handleBackupNow = async () => {
     try {
@@ -65,7 +77,9 @@ export function BackupCard() {
             "flex size-9 shrink-0 items-center justify-center rounded-lg",
             stale
               ? "bg-warning/15 text-warning"
-              : "bg-success/15 text-success",
+              : failed
+                ? "bg-muted text-muted-foreground"
+                : "bg-success/15 text-success",
           )}
         >
           <DatabaseBackup className="size-4" />
@@ -76,7 +90,12 @@ export function BackupCard() {
         </div>
 
         {!status.isLoading &&
-          (stale ? (
+          (failed ? (
+            <Badge variant="outline" className="text-muted-foreground">
+              <CircleHelp className="size-3" />
+              Sin comprobar
+            </Badge>
+          ) : stale ? (
             <Badge variant="warning">
               <AlertTriangle className="size-3" />
               {never ? "Sin copia registrada" : `Copia vencida · ${days} días`}

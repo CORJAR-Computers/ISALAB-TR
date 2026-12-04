@@ -65,6 +65,22 @@ describe("BackupCard", () => {
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
   });
 
+  it("no da la copia por vencida ni por inexistente si la consulta falla", () => {
+    mockStatus.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+    });
+
+    render(<BackupCard />);
+
+    expect(screen.getByText(/No se pudo comprobar la última copia/)).toBeInTheDocument();
+    expect(screen.getByText(/Sin comprobar/)).toBeInTheDocument();
+    expect(screen.queryByText(/Copia vencida/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sin copia registrada/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Al día/)).not.toBeInTheDocument();
+  });
+
   it("muestra 'sin copia registrada' cuando OPS no tiene fecha", () => {
     mockStatus.mockReturnValue({
       data: { lastBackupAt: null, lastBackupFile: null },

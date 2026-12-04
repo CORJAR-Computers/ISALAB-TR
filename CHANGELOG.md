@@ -34,6 +34,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `--skip-backup` es la salida explícita para quien ya tenga una copia
   verificada.
 
+### Fixed
+
+- **Una copia fallida ya no cuenta como reciente**: tanto la copia de «Copiar
+  ahora» como la automática escriben primero un `.fbk.part` y solo lo publican
+  como `.fbk` cuando la restauración de prueba pasa. Antes, un `gbak` que
+  terminaba pero no restauraba dejaba un `.fbk` con nombre válido que no se
+  registraba en `OPS` y retrasaba la copia automática hasta 24 h; ahora queda
+  como `.part` (para poder analizarlo), no lo ven la retención ni el aviso de
+  caducidad, el siguiente arranque retira los `isalab-*.fbk.part` que dejó una
+  copia interrumpida y la automática se reintenta en ese mismo arranque.
+- **La tarjeta del panel no confunde «sin datos» con «sin copia»**: si la
+  consulta del estado falla (servidor caído), muestra «Sin comprobar» con el
+  aviso de que no se pudo comprobar la última copia y no da la copia por
+  vencida ni por inexistente.
+
 ### Security
 
 - **La contraseña de Firebird ya no viaja en la línea de comandos de `gbak`**:
