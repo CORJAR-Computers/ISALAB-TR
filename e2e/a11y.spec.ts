@@ -23,8 +23,30 @@ const BLOCKING = ["critical", "serious"];
  */
 const ALLOWLIST: Array<{ id: string; reason: string }> = [];
 
+/**
+ * Espera a que acaben las animaciones de entrada antes de analizar.
+ *
+ * axe mide el contraste con la opacidad efectiva del nodo: si analiza a mitad
+ * de un `fade-in-up` (0,45 s) el texto sale mezclado con el fondo y da un
+ * falso positivo de contraste. Las animaciones infinitas (glow, shimmer,
+ * spinners) se ignoran y la espera está acotada para no colgar el test.
+ */
+async function waitForEntranceAnimations(page: Page) {
+  await page.evaluate(async () => {
+    const pending = document.getAnimations().filter((animation) => {
+      const timing = animation.effect?.getComputedTiming();
+      return timing != null && timing.endTime !== Infinity;
+    });
+    await Promise.race([
+      Promise.all(pending.map((animation) => animation.finished.catch(() => {}))),
+      new Promise((resolve) => setTimeout(resolve, 1_000)),
+    ]);
+  });
+}
+
 /** Analiza la pantalla actual y falla con el detalle de cada violación. */
 async function expectNoBlockingViolations(page: Page, where: string) {
+  await waitForEntranceAnimations(page);
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .disableRules(ALLOWLIST.map((rule) => rule.id))
