@@ -48,6 +48,30 @@ const TITLES: Record<string, { title: string; subtitle: string }> = {
     title: "Bandeja de trabajo",
     subtitle: "Muestras pendientes por tipo de análisis",
   },
+  qc: {
+    title: "Control de calidad (QC)",
+    subtitle: "Westgard, Levey-Jennings y materiales de control",
+  },
+  "lab-orders": {
+    title: "Órdenes de laboratorio",
+    subtitle: "Pruebas solicitadas y accessioning",
+  },
+  services: {
+    title: "Catálogo de servicios",
+    subtitle: "Precios, duración e IVA de toda la clínica",
+  },
+  reception: {
+    title: "Recepción de pacientes",
+    subtitle: "Check-in, cola de espera y cobro de la visita",
+  },
+  appointments: {
+    title: "Agenda de citas",
+    subtitle: "Citas de cualquier servicio con check-in a visita",
+  },
+  grooming: {
+    title: "Peluquería",
+    subtitle: "Sesiones del día, fichas y próximos turnos",
+  },
   users: {
     title: "Usuarios",
     subtitle: "Cuentas y roles del sistema",
@@ -111,7 +135,9 @@ export function TopBar() {
           onClick={openSearch}
           className="gap-2 px-2.5 text-muted-foreground"
           title="Buscar en todo el sistema (Ctrl+K)"
-          aria-label="Buscar (Ctrl+K)"
+          // El nombre accesible incluye el texto visible tal cual: con
+          // "Buscar (Ctrl+K)" axe marca label-content-name-mismatch.
+          aria-label="Buscar… Ctrl K"
         >
           <Search className="size-4" />
           <span className="hidden text-sm lg:inline">Buscar…</span>

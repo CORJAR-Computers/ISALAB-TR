@@ -5,6 +5,7 @@ import { z } from "zod";
 import { toast } from "sonner";
 import { Loader2, Search, Syringe } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PatientQuickCreateButton } from "@/features/patients/PatientQuickCreateButton";
 import {
   Dialog,
   DialogContent,
@@ -37,6 +38,7 @@ import {
   useVaccineTypes,
 } from "@/hooks/use-queries";
 import { getErrorMessage } from "@/lib/api";
+import { localDateISO } from "@/lib/utils";
 
 const nowLocal = () => {
   const d = new Date();
@@ -44,7 +46,7 @@ const nowLocal = () => {
   return d.toISOString().slice(0, 16);
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => localDateISO();
 
 const schema = z.object({
   patientId: z.coerce.number().min(1, "Selecciona el paciente"),
@@ -71,7 +73,10 @@ export function NewVaccineDialog({
   patientId?: number | null;
 }) {
   const createVaccine = useCreateVaccine();
-  const { data: vaccineTypes = [] } = useVaccineTypes();
+  const { data: vaccineTypesData } = useVaccineTypes();
+  // El default de desestructuración no cubre `null` (p. ej. si el backend
+  // responde sin catálogo): normalizar aquí evita romper el useMemo de abajo.
+  const vaccineTypes = useMemo(() => vaccineTypesData ?? [], [vaccineTypesData]);
   const [search, setSearch] = useState("");
   // Con paciente fijado (historial clínico) no hace falta buscar pacientes.
   const { data: patients = [], isLoading: loadingPatients } = usePatients(
@@ -176,16 +181,27 @@ export function NewVaccineDialog({
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>Paciente</FormLabel>
-                    <div className="relative">
-                      <Search className="text-muted-foreground absolute top-1/2 left-3 size-4 -translate-y-1/2" />
-                      <Input
-                        value={search}
-                        onChange={(e) => {
-                          setSearch(e.target.value);
-                          field.onChange(undefined);
+                    <div className="flex items-start gap-2">
+                      <div className="relative flex-1">
+                        <Search className="text-muted-foreground absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+                        <Input
+                          value={search}
+                          onChange={(e) => {
+                            setSearch(e.target.value);
+                            field.onChange(undefined);
+                          }}
+                          placeholder="Buscar paciente…"
+                          className="pl-9"
+                        />
+                      </div>
+                      {/* Alta en línea: el nuevo paciente queda seleccionado. */}
+                      <PatientQuickCreateButton
+                        label=""
+                        className="shrink-0 [&>svg]:mx-auto"
+                        onCreated={(patient) => {
+                          field.onChange(patient.id);
+                          setSearch("");
                         }}
-                        placeholder="Buscar paciente…"
-                        className="pl-9"
                       />
                     </div>
                     {loadingPatients ? (

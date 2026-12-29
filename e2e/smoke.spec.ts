@@ -1,5 +1,8 @@
-import { test, expect, type Page } from "@playwright/test";
-import { fileURLToPath } from "node:url";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
+import { installIpcMock } from "./mock";
+import { gotoView } from "./navigation";
+import { entityCode, entityCodePattern } from "./dates";
 
 /**
  * Smoke test E2E: login → dashboard → flujo completo de una muestra
@@ -9,9 +12,7 @@ import { fileURLToPath } from "node:url";
  * memoria), inyectado antes de que cargue la app.
  */
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript({
-    path: fileURLToPath(new URL("./ipc-mock.script.js", import.meta.url)),
-  });
+  await installIpcMock(page);
 });
 
 async function login(page: Page) {
@@ -29,7 +30,7 @@ async function login(page: Page) {
 test("clic fuera del modal no inhabilita sus botones", async ({ page }) => {
   await login(page);
 
-  await page.getByRole("button", { name: "Muestras & Laboratorio" }).click();
+  await gotoView(page, "Muestras & Laboratorio");
   await page.getByRole("button", { name: "Nueva toma de muestra" }).click();
 
   const dialog = page.getByRole("dialog");
@@ -69,9 +70,7 @@ test("login → dashboard → flujo completo de muestra", async ({ page }) => {
   await expect(page.getByText("Muestras en proceso")).toBeVisible();
 
   // ---------- Mesa de muestras (vacía) ----------
-  await page
-    .getByRole("button", { name: "Muestras & Laboratorio" })
-    .click();
+  await gotoView(page, "Muestras & Laboratorio");
   await expect(
     page.getByRole("heading", { name: "Muestras & Laboratorio" }).first(),
   ).toBeVisible();
@@ -99,7 +98,9 @@ test("login → dashboard → flujo completo de muestra", async ({ page }) => {
   // Pantalla de éxito: genera la etiqueta con código de barras para el tubo
   const success = page.getByRole("dialog");
   await expect(
-    success.getByRole("heading", { name: /Muestra M-2026-0001 registrada/ }),
+    success.getByRole("heading", {
+      name: new RegExp(`Muestra ${entityCode("M", 1)} registrada`),
+    }),
   ).toBeVisible();
   await expect(
     success.getByRole("button", { name: /Generar e imprimir etiqueta/ }),
@@ -114,7 +115,7 @@ test("login → dashboard → flujo completo de muestra", async ({ page }) => {
   // Se abre el detalle con la muestra RECIBIDA
   const detail = page.getByRole("dialog");
   await expect(
-    detail.getByRole("heading", { name: /Muestra M-2026-0001/ }),
+    detail.getByRole("heading", { name: entityCodePattern("M", 1) }),
   ).toBeVisible();
   await expect(detail.getByText("Recibida", { exact: true })).toBeVisible();
 
@@ -201,10 +202,10 @@ test("login → dashboard → flujo completo de muestra", async ({ page }) => {
     .first()
     .click();
   await expect(
-    detail.getByRole("heading", { name: /Muestra M-2026-0001/ }),
+    detail.getByRole("heading", { name: entityCodePattern("M", 1) }),
   ).toBeHidden();
-  // exact: true → evita los toasts de sonner ("Muestra M-2026-0001 finalizada"…).
-  await expect(page.getByText("M-2026-0001", { exact: true })).toBeVisible();
+  // exact: true → evita los toasts de sonner ("Muestra M-… finalizada"…).
+  await expect(page.getByText(entityCode("M", 1), { exact: true })).toBeVisible();
   await expect(page.getByText("Finalizada", { exact: true }).first()).toBeVisible();
 
   // Tras apilar y cerrar tres diálogos, la app sigue respondiendo (el body no

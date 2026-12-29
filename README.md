@@ -1,8 +1,11 @@
-# ISALAB · Laboratorio Veterinario
+# ISALAB · Clínica Veterinaria
 
-Sistema de escritorio moderno para **laboratorios veterinarios** (inspirado en
-[ISALAB](https://github.com/CORJAR-Computers/ISALAB.git)): historiales clínicos
-multiespecie, muestras analíticas con trazabilidad, vacunación, reportes PDF
+Sistema de escritorio moderno para **clínicas veterinarias integrales** con
+laboratorio propio (inspirado en
+[ISALAB](https://github.com/CORJAR-Computers/ISALAB.git)): recepción de
+pacientes y citas, historiales clínicos multiespecie, muestras analíticas con
+trazabilidad, vacunación, estética (peluquería), estancia (guardería,
+hospedaje y hospitalización), inventario de productos y insumos, reportes PDF
 firmados y facturación.
 
 ## Stack
@@ -23,7 +26,7 @@ firmados y facturación.
 - Node.js ≥ 20 y npm
 - **Firebird 5 Embedded** (solo desarrollo): copia `fbclient.dll` a
   `src-tauri/binaries/firebird/` (ver [README de binarios](src-tauri/binaries/firebird/README.md)).
-  El **instalador de producción v0.3.0 ya incluye el motor embebido**.
+  El **instalador de producción (v1.4.0) ya incluye el motor embebido**.
 
 ## Primer arranque
 
@@ -46,10 +49,10 @@ En el primer arranque válido la app:
 > La base de datos nunca se commitea (`.gitignore`). Cada instalación la crea
 > localmente.
 
-## Instalación en producción (v0.3.0)
+## Instalación en producción (v1.4.0)
 
 Desde la **v0.3.0** la aplicación se distribuye como **instalador NSIS**
-(`ISALAB_0.3.0_x64-setup.exe`) con el **motor Firebird 5 Embedded incluido**:
+(la v1.4.0 publica `ISALAB_1.4.0_x64-setup.exe`) con el **motor Firebird 5 Embedded incluido**:
 no requiere instalar Firebird ni configurar nada en la máquina destino.
 
 1. Descarga la última versión desde **Releases**:
@@ -203,7 +206,7 @@ npm run tauri:build     # ídem
 - **Cifrado de secretos (DPAPI de Windows)**: la clave de IA (Groq) se almacena **cifrada con DPAPI** en `CLINIC_SETTINGS` (formato `enc:v1:<base64>`), ligada al usuario de Windows que la configuró. Una copia de la base de datos no expone la clave; los valores legacy en texto plano se re-cifran automáticamente al primer acceso.
 - **Auditoría**: tabla `USER_AUDIT_LOG` registra inicios/cierres de sesión, intentos fallidos de login, cambios de contraseña, creación de usuarios, cambios de configuración, importación de logos/certificados y transiciones de estado en muestras, facturas, consultas y cirugías. Desde la v0.3.0 el historial se consulta en la **UI de Auditoría** (solo `ADMIN`, tabla paginada con filtros).
 - **CSP**: Content Security Policy configurado (`script-src 'self'`, sin eval).
-- **Tests**: 208 tests de Rust (`cargo test`) + 102 de frontend con Vitest (`npm test`).
+- **Tests**: 448 tests de Rust (`cargo test`) + 222 de frontend con Vitest (`npm test`) y 58 de extremo a extremo con Playwright (`npm run test:e2e`).
 
 ## Firmado de código (SmartScreen)
 
@@ -358,3 +361,13 @@ src-tauri/               # Backend Rust
   logos secundarios y preferencia por paciente, refactor de plantillas PDF
   (`layout.rs`), instalador NSIS con Firebird embebido y pipeline de release
   en GitHub Actions.
+- [x] **Clínica integral (fases 1–6)**: catálogo de servicios con precios
+  congelados, recepción con cola de espera, agenda generalizada, peluquería
+  con ficha y adjuntos, panel con métricas e historial clínico unificado, y
+  —fuera del MVP— estancia (guardería, hospedaje y hospitalización con
+  recursos y bitácora de cuidados) e inventario de productos con libro de
+  movimientos.
+- [x] **v1.4.0 — copias de seguridad verificadas**: `gbak` con restauración de
+  prueba en el mismo gesto, copia automática diaria en modo remoto con
+  retención de 14, aviso de copia vencida en el panel y copia previa
+  obligatoria antes de migrar. Detalle en `CHANGELOG.md`.

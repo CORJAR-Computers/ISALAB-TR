@@ -1,21 +1,31 @@
 use rsfbclient::prelude::*;
 use rsfbclient::SimpleConnection;
 
+use crate::db;
 use crate::error::AppError;
 use crate::models::invoice::{CreateInvoiceInput, Invoice, InvoiceItem, InvoiceListItem};
 use crate::repositories::next_id;
 
 pub(crate) type InvoiceListItemRow = (
-    i32,
-    String,
-    String,
-    Option<String>,
-    String,
-    f64,
-    String,
-    Option<String>,
-    i32,
+    i32,            // id
+    String,         // invoice_number
+    String,         // owner_name
+    Option<String>, // patient_name
+    String,         // issue_date
+    f64,            // total
+    String,         // status
+    Option<String>, // payment_method
+    i32,            // item_count
+    f64,            // paid_amount
+    f64,            // balance
+    String,         // payment_status
 );
+
+/// Subconsulta de abonos aplicados: suma solo asignaciones de pagos vigentes.
+const PAID_SUBQUERY: &str = "COALESCE((SELECT CAST(SUM(a.AMOUNT) AS DOUBLE PRECISION)
+        FROM PAYMENT_ALLOCATIONS a
+        JOIN PAYMENTS pa ON pa.ID = a.PAYMENT_ID
+        WHERE a.INVOICE_ID = i.ID AND pa.STATUS = 'APLICADO'), 0)";
 
 /// Columnas de una factura con propietario/paciente unidos.
 const INVOICE_SELECT: &str = "
@@ -150,63 +160,69 @@ pub fn create(
         }
     }
 
-    let subtotal: f64 = input
-        .items
-        .iter()
-        .map(|it| it.quantity as f64 * it.unit_price)
-        .sum();
-    let tax_rate = match input.tax_rate {
-        Some(rate) => rate,
-        None => default_tax_rate(conn)?,
-    };
-    let tax_amount = subtotal * tax_rate / 100.0;
-    let total = subtotal + tax_amount;
+    // Cabecera + líneas en una sola transacción: con 3 PCs escribiendo, una
+    // factura a medias (sin todos sus ítems) sería imposible de cobrar.
+    db::tx::in_transaction(conn, |conn| {
+        let subtotal: f64 = input
+            .items
+            .iter()
+            .map(|it| it.quantity as f64 * it.unit_price)
+            .sum();
+        let tax_rate = match input.tax_rate {
+            Some(rate) => rate,
+            None => default_tax_rate(conn)?,
+        };
+        let tax_amount = subtotal * tax_rate / 100.0;
+        let total = subtotal + tax_amount;
 
-    let id = next_id(conn, "GEN_INVOICES_ID")?;
-    conn.execute(
-        "INSERT INTO INVOICES
-            (ID, PATIENT_ID, OWNER_ID, CONSULTATION_ID, SUBTOTAL, TAX_RATE,
-             TAX_AMOUNT, TOTAL, STATUS, PAYMENT_METHOD, NOTES)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'EMITIDA', ?, ?)",
-        (
-            &id,
-            &input.patient_id,
-            &input.owner_id,
-            &input.consultation_id,
-            &subtotal,
-            &tax_rate,
-            &tax_amount,
-            &total,
-            &input.payment_method,
-            &input.notes,
-        ),
-    )
-    .map_err(AppError::from)?;
-
-    for it in &input.items {
-        let line_total = it.quantity as f64 * it.unit_price;
-        let item_id = next_id(conn, "GEN_INVOICE_ITEMS_ID")?;
+        let id = next_id(conn, "GEN_INVOICES_ID")?;
         conn.execute(
-            "INSERT INTO INVOICE_ITEMS
-                (ID, INVOICE_ID, DESCRIPTION, QUANTITY, UNIT_PRICE, LINE_TOTAL)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO INVOICES
+                (ID, PATIENT_ID, OWNER_ID, CONSULTATION_ID, SUBTOTAL, TAX_RATE,
+                 TAX_AMOUNT, TOTAL, STATUS, PAYMENT_METHOD, NOTES)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'EMITIDA', ?, ?)",
             (
-                &item_id,
                 &id,
-                &it.description,
-                &it.quantity,
-                &it.unit_price,
-                &line_total,
+                &input.patient_id,
+                &input.owner_id,
+                &input.consultation_id,
+                &subtotal,
+                &tax_rate,
+                &tax_amount,
+                &total,
+                &input.payment_method,
+                &input.notes,
             ),
         )
         .map_err(AppError::from)?;
-    }
 
-    get(conn, id)?.ok_or_else(|| AppError::Internal("Factura creada pero no recuperada".into()))
+        for it in &input.items {
+            let line_total = it.quantity as f64 * it.unit_price;
+            let item_id = next_id(conn, "GEN_INVOICE_ITEMS_ID")?;
+            conn.execute(
+                "INSERT INTO INVOICE_ITEMS
+                    (ID, INVOICE_ID, DESCRIPTION, QUANTITY, UNIT_PRICE, LINE_TOTAL, SERVICE_ID)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    &item_id,
+                    &id,
+                    &it.description,
+                    &it.quantity,
+                    &it.unit_price,
+                    &line_total,
+                    &it.service_id,
+                ),
+            )
+            .map_err(AppError::from)?;
+        }
+
+        get(conn, id)?.ok_or_else(|| AppError::Internal("Factura creada pero no recuperada".into()))
+    })
 }
 
-/// Listado de facturas con filtros opcionales por estado y búsqueda
-/// (número, propietario o paciente).
+/// Listado de facturas con filtro por estado de cobro (`paymentStatus`) o por
+/// estado histórico (`status`), más búsqueda libre (número, propietario o
+/// paciente). El saldo y el estado de cobro se derivan en SQL.
 pub fn list(
     conn: &mut SimpleConnection,
     status: Option<&str>,
@@ -216,24 +232,46 @@ pub fn list(
         .map(|s| format!("%{}%", s.trim()))
         .filter(|s| !s.trim_matches('%').is_empty());
 
-    let sql = "
-        SELECT i.ID, i.INVOICE_NUMBER, o.FULL_NAME, p.NAME,
-               LEFT(CAST(i.ISSUE_DATE AS VARCHAR(60)), 19),
-               CAST(i.TOTAL AS DOUBLE PRECISION),
-               i.STATUS, i.PAYMENT_METHOD,
-               (SELECT COUNT(*) FROM INVOICE_ITEMS ii WHERE ii.INVOICE_ID = i.ID)
-        FROM INVOICES i
-        JOIN OWNERS o ON o.ID = i.OWNER_ID
-        LEFT JOIN PATIENTS p ON p.ID = i.PATIENT_ID
-        WHERE (? IS NULL OR i.STATUS = ?)
-          AND (? IS NULL
-               OR UPPER(i.INVOICE_NUMBER) LIKE UPPER(?)
-               OR UPPER(o.FULL_NAME) LIKE UPPER(?)
-               OR UPPER(COALESCE(p.NAME, '')) LIKE UPPER(?))
-        ORDER BY i.ISSUE_DATE DESC, i.ID DESC";
+    let sql = format!(
+        "SELECT y.ID, y.INVOICE_NUMBER, o.FULL_NAME, p.NAME, y.ISSUE_DATE,
+                y.TOTAL, y.STATUS, y.PAYMENT_METHOD,
+                (SELECT COUNT(*) FROM INVOICE_ITEMS ii WHERE ii.INVOICE_ID = y.ID),
+                y.PAID, y.BALANCE, y.PAYMENT_STATUS
+         FROM (
+             SELECT x.ID, x.INVOICE_NUMBER, x.OWNER_ID, x.PATIENT_ID,
+                    x.ISSUE_DATE, x.TOTAL, x.STATUS, x.PAYMENT_METHOD, x.PAID,
+                    CASE WHEN x.TOTAL - x.PAID < 0 THEN 0
+                         ELSE x.TOTAL - x.PAID END AS BALANCE,
+                    CASE
+                        WHEN x.STATUS = 'ANULADA' THEN 'ANULADA'
+                        WHEN ROUND((x.TOTAL - x.PAID) * 100.0) <= 1 THEN 'PAGADA'
+                        WHEN ROUND(x.PAID * 100.0) > 1 THEN 'ABONADA'
+                        ELSE 'PENDIENTE'
+                    END AS PAYMENT_STATUS
+             FROM (
+                 SELECT i.ID, i.INVOICE_NUMBER, i.OWNER_ID, i.PATIENT_ID,
+                        LEFT(CAST(i.ISSUE_DATE AS VARCHAR(60)), 19) AS ISSUE_DATE,
+                        CAST(i.TOTAL AS DOUBLE PRECISION) AS TOTAL,
+                        i.STATUS, i.PAYMENT_METHOD,
+                        {PAID_SUBQUERY} AS PAID
+                 FROM INVOICES i
+             ) x
+         ) y
+         JOIN OWNERS o ON o.ID = y.OWNER_ID
+         LEFT JOIN PATIENTS p ON p.ID = y.PATIENT_ID
+         WHERE (? IS NULL OR y.PAYMENT_STATUS = ? OR y.STATUS = ?)
+           AND (? IS NULL
+                OR UPPER(y.INVOICE_NUMBER) LIKE UPPER(?)
+                OR UPPER(o.FULL_NAME) LIKE UPPER(?)
+                OR UPPER(COALESCE(p.NAME, '')) LIKE UPPER(?))
+         ORDER BY y.ISSUE_DATE DESC, y.ID DESC"
+    );
 
     let rows: Vec<InvoiceListItemRow> = conn
-        .query(sql, (&status, &status, &like, &like, &like, &like))
+        .query(
+            &sql,
+            (&status, &status, &status, &like, &like, &like, &like),
+        )
         .map_err(AppError::from)?;
 
     Ok(rows
@@ -248,37 +286,76 @@ pub fn list(
             status: r.6,
             payment_method: r.7,
             item_count: r.8,
+            paid_amount: r.9,
+            balance: r.10,
+            payment_status: r.11,
         })
         .collect())
 }
 
-/// Cambia el estado de una factura: EMITIDA → PAGADA/ANULADA, PAGADA → ANULADA.
+/// Anula una factura. No existe transición manual a `PAGADA`: una factura
+/// queda pagada solo cuando sus abonos vigentes cubren el total, y eso lo
+/// decide `payments::register`. Tampoco se anula una factura con pagos
+/// vigentes: primero se anulan los pagos, que liberan el saldo.
+///
+/// El UPDATE es un compare-and-set: valida estado, ausencia de pagos y
+/// concurrencia en una sola sentencia atómica (otra PC puede estar cobrando).
 pub fn set_status(conn: &mut SimpleConnection, id: i32, status: &str) -> Result<Invoice, AppError> {
-    let current: Option<(String,)> = conn
-        .query_first("SELECT STATUS FROM INVOICES WHERE ID = ?", (&id,))
-        .map_err(AppError::from)?;
-    let (current,) =
-        current.ok_or_else(|| AppError::NotFound(format!("Factura {id} no encontrada")))?;
-
-    let allowed = match status {
-        "PAGADA" => current == "EMITIDA",
-        "ANULADA" => matches!(current.as_str(), "EMITIDA" | "PAGADA"),
-        _ => false,
-    };
-    if !allowed {
-        return Err(AppError::Validation(format!(
-            "Transición de estado no permitida: {current} → {status} \
-             (EMITIDA→PAGADA, →ANULADA)"
-        )));
+    let status = status.trim().to_uppercase();
+    if status != "ANULADA" {
+        return Err(AppError::Validation(
+            "El único cambio manual de estado es la anulación: una factura se marca \
+             como pagada al registrar sus pagos."
+                .into(),
+        ));
     }
 
-    conn.execute(
-        "UPDATE INVOICES
-            SET STATUS = ?, UPDATED_AT = CURRENT_TIMESTAMP
-          WHERE ID = ?",
-        (&status, &id),
-    )
-    .map_err(AppError::from)?;
+    let updated = conn
+        .execute(
+            "UPDATE INVOICES
+                SET STATUS = 'ANULADA', UPDATED_AT = CURRENT_TIMESTAMP
+              WHERE ID = ? AND STATUS IN ('EMITIDA', 'PAGADA')
+                AND NOT EXISTS (
+                    SELECT 1 FROM PAYMENT_ALLOCATIONS a
+                    JOIN PAYMENTS p ON p.ID = a.PAYMENT_ID
+                    WHERE a.INVOICE_ID = ? AND p.STATUS = 'APLICADO'
+                )",
+            (&id, &id),
+        )
+        .map_err(AppError::from)?;
+
+    if updated == 0 {
+        // Diagnóstico del porqué: no existe, ya estaba anulada o tiene pagos.
+        let row: Option<(String, f64)> = conn
+            .query_first(
+                "SELECT i.STATUS, CAST(COALESCE((
+                     SELECT SUM(a.AMOUNT)
+                     FROM PAYMENT_ALLOCATIONS a
+                     JOIN PAYMENTS p ON p.ID = a.PAYMENT_ID
+                     WHERE a.INVOICE_ID = i.ID AND p.STATUS = 'APLICADO'
+                 ), 0) AS DOUBLE PRECISION)
+                 FROM INVOICES i WHERE i.ID = ?",
+                (&id,),
+            )
+            .map_err(AppError::from)?;
+        let Some((current, paid)) = row else {
+            return Err(AppError::NotFound(format!("Factura {id} no encontrada")));
+        };
+        if current == "ANULADA" {
+            return Err(AppError::Validation(format!(
+                "La factura {id} ya está anulada"
+            )));
+        }
+        if paid > 0.01 {
+            return Err(AppError::Validation(format!(
+                "La factura tiene pagos vigentes por {paid:.2}: anula primero los pagos \
+                 antes de anularla"
+            )));
+        }
+        return Err(AppError::Validation(format!(
+            "No se puede anular una factura en estado {current}"
+        )));
+    }
 
     get(conn, id)?
         .ok_or_else(|| AppError::Internal("Factura actualizada pero no recuperada".into()))
@@ -381,6 +458,9 @@ mod tests {
             "EMITIDA".into(),
             Some("EFECTIVO".into()),
             3,
+            50000.0,
+            128500.0,
+            "ABONADA".into(),
         );
 
         assert_eq!(row.0, 1);
@@ -389,6 +469,7 @@ mod tests {
         assert_eq!(row.3.as_deref(), Some("Luna"));
         assert!((row.5 - 178500.0).abs() < f64::EPSILON);
         assert_eq!(row.8, 3); // item_count
+        assert_eq!(row.11, "ABONADA");
     }
 }
 
@@ -397,7 +478,7 @@ mod integration_tests {
     use super::*;
     use crate::test_helpers;
 
-    fn setup() -> (SimpleConnection, std::path::PathBuf) {
+    fn setup() -> (crate::test_helpers::TestDb, std::path::PathBuf) {
         let (mut conn, db_path) = test_helpers::setup_test_db();
         // Insertar propietario para facturación
         conn.execute(
@@ -425,11 +506,13 @@ mod integration_tests {
                     description: "Consulta general".into(),
                     quantity: 1,
                     unit_price: 100000.0,
+                    service_id: Some(1),
                 },
                 crate::models::invoice::CreateInvoiceItemInput {
                     description: "Laboratorio".into(),
                     quantity: 2,
                     unit_price: 50000.0,
+                    service_id: Some(9),
                 },
             ],
         };
@@ -521,7 +604,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_set_invoice_status_transition() {
+    fn test_set_invoice_status_cannot_mark_as_paid_manually() {
         let (mut conn, db_path) = setup();
 
         conn.execute(
@@ -530,13 +613,30 @@ mod integration_tests {
             (),
         ).unwrap();
 
-        // EMITIDA -> PAGADA
-        let updated = set_status(&mut conn, 1, "PAGADA").unwrap();
-        assert_eq!(updated.status, "PAGADA");
+        // El atajo a PAGADA quedó cerrado: solo un pago real la marca pagada.
+        let result = set_status(&mut conn, 1, "PAGADA");
+        assert!(matches!(result, Err(AppError::Validation(_))));
+        assert_eq!(get(&mut conn, 1).unwrap().unwrap().status, "EMITIDA");
 
-        // PAGADA -> ANULADA
+        test_helpers::cleanup_test_db(&db_path);
+    }
+
+    #[test]
+    fn test_set_invoice_status_anula_una_sola_vez() {
+        let (mut conn, db_path) = setup();
+
+        conn.execute(
+            "INSERT INTO INVOICES (ID, INVOICE_NUMBER, OWNER_ID, SUBTOTAL, TAX_RATE, TAX_AMOUNT, TOTAL, STATUS)
+             VALUES (1, 'FAC-000001', 1, 100000.0, 19.0, 19000.0, 119000.0, 'EMITIDA')",
+            (),
+        ).unwrap();
+
         let updated = set_status(&mut conn, 1, "ANULADA").unwrap();
         assert_eq!(updated.status, "ANULADA");
+
+        // Anular dos veces no es una transición válida.
+        let again = set_status(&mut conn, 1, "ANULADA");
+        assert!(matches!(again, Err(AppError::Validation(_))));
 
         test_helpers::cleanup_test_db(&db_path);
     }
@@ -557,18 +657,84 @@ mod integration_tests {
 
         test_helpers::cleanup_test_db(&db_path);
     }
+
+    /// Una factura con abonos vigentes no se anula: primero hay que anular los
+    /// pagos (que devuelven el saldo). Con el pago anulado, sí.
+    #[test]
+    fn test_cannot_cancel_invoice_with_active_payments() {
+        use crate::models::payment::{
+            CreatePaymentAllocationInput, CreatePaymentLineInput, RegisterPaymentInput,
+        };
+        use crate::repositories::{cash, payments};
+
+        let (mut conn, db_path) = setup();
+        conn.execute(
+            "INSERT INTO INVOICES (ID, INVOICE_NUMBER, OWNER_ID, SUBTOTAL, TAX_RATE, TAX_AMOUNT, TOTAL, STATUS)
+             VALUES (1, 'FAC-000001', 1, 100000.0, 0, 0, 100000.0, 'EMITIDA')",
+            (),
+        )
+        .unwrap();
+        cash::open_session(&mut conn, 0.0, None, 1).unwrap();
+        let payment = payments::register(
+            &mut conn,
+            &RegisterPaymentInput {
+                owner_id: 1,
+                patient_id: None,
+                notes: None,
+                lines: vec![CreatePaymentLineInput {
+                    method_code: "EFECTIVO".into(),
+                    amount: 40000.0,
+                    reference: None,
+                }],
+                allocations: vec![CreatePaymentAllocationInput {
+                    invoice_id: 1,
+                    amount: 40000.0,
+                }],
+            },
+            Some(1),
+        )
+        .unwrap();
+
+        let blocked = set_status(&mut conn, 1, "ANULADA");
+        assert!(matches!(blocked, Err(AppError::Validation(_))));
+        assert_eq!(get(&mut conn, 1).unwrap().unwrap().status, "EMITIDA");
+
+        // Anulado el pago, el saldo vuelve y la factura se puede anular.
+        payments::void(&mut conn, payment.id, "Cobro equivocado", Some(1)).unwrap();
+        assert_eq!(
+            set_status(&mut conn, 1, "ANULADA").unwrap().status,
+            "ANULADA"
+        );
+
+        test_helpers::cleanup_test_db(&db_path);
+    }
 }
 
 /// Conteo de facturas agrupado por estado (para las pestañas de facturación).
 pub fn count_by_status(
     conn: &mut SimpleConnection,
 ) -> Result<Vec<crate::models::status_count::StatusCount>, AppError> {
-    let rows: Vec<(String, i32)> = conn
-        .query(
-            "SELECT STATUS, COUNT(*) FROM INVOICES GROUP BY STATUS ORDER BY STATUS",
-            (),
-        )
-        .map_err(AppError::from)?;
+    // Cuenta por estado de cobro derivado, no por el estado histórico: la UI
+    // usa estas pestañas (Pendientes / Abonadas / Pagadas / Anuladas).
+    let sql = format!(
+        "SELECT PAYMENT_STATUS, COUNT(*)
+         FROM (
+             SELECT CASE
+                        WHEN x.STATUS = 'ANULADA' THEN 'ANULADA'
+                        WHEN ROUND((x.TOTAL - x.PAID) * 100.0) <= 1 THEN 'PAGADA'
+                        WHEN ROUND(x.PAID * 100.0) > 1 THEN 'ABONADA'
+                        ELSE 'PENDIENTE'
+                    END AS PAYMENT_STATUS
+             FROM (
+                 SELECT i.STATUS, CAST(i.TOTAL AS DOUBLE PRECISION) AS TOTAL,
+                        {PAID_SUBQUERY} AS PAID
+                 FROM INVOICES i
+             ) x
+         )
+         GROUP BY PAYMENT_STATUS
+         ORDER BY PAYMENT_STATUS"
+    );
+    let rows: Vec<(String, i32)> = conn.query(&sql, ()).map_err(AppError::from)?;
     Ok(rows
         .into_iter()
         .map(|(status, count)| crate::models::status_count::StatusCount { status, count })

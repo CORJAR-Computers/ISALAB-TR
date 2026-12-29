@@ -4,6 +4,7 @@ import {
   KeyRound,
   Loader2,
   Plus,
+  Scissors,
   Shield,
   ShieldAlert,
   UserCheck,
@@ -20,6 +21,7 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { QueryErrorState } from "@/components/query-error-state";
 import {
   Table,
   TableBody,
@@ -69,7 +71,7 @@ const createSchema = z.object({
     .min(3, "Mínimo 3 caracteres")
     .max(40, "Máximo 40 caracteres"),
   fullName: z.string().min(3, "Nombre completo requerido"),
-  role: z.enum(["ADMIN", "VETERINARIO", "AUXILIAR"]),
+  role: z.enum(["ADMIN", "VETERINARIO", "AUXILIAR", "RECEPCION", "PELUQUERO"]),
   initialPassword: z
     .string()
     .min(6, "Mínimo 6 caracteres"),
@@ -187,6 +189,18 @@ function CreateUserDialog({
                           Auxiliar
                         </span>
                       </SelectItem>
+                      <SelectItem value="RECEPCION">
+                        <span className="flex items-center gap-2">
+                          <UserCheck className="size-3.5 text-amber-500" />
+                          Recepción
+                        </span>
+                      </SelectItem>
+                      <SelectItem value="PELUQUERO">
+                        <span className="flex items-center gap-2">
+                          <Scissors className="size-3.5 text-pink-500" />
+                          Peluquero
+                        </span>
+                      </SelectItem>
                     </SelectContent>
                   </Select>
                   <FormMessage />
@@ -237,7 +251,7 @@ function CreateUserDialog({
 
 export function UsersPage() {
   const [createOpen, setCreateOpen] = useState(false);
-  const { data: users, isLoading } = useUsers();
+  const { data: users, isLoading, isError, error, refetch } = useUsers();
   const session = useSessionStore((s) => s.session);
   const openChangePassword = useSessionStore((s) => s.openChangePassword);
   const { isAdmin } = usePermissions();
@@ -246,6 +260,8 @@ export function UsersPage() {
     ADMIN: "default",
     VETERINARIO: "secondary",
     AUXILIAR: "outline",
+    RECEPCION: "secondary",
+    PELUQUERO: "outline",
   };
 
   if (!isAdmin) {
@@ -310,7 +326,13 @@ export function UsersPage() {
         </p>
       </div>
 
-      {isLoading && !users ? (
+      {isError ? (
+        <QueryErrorState
+          what="los usuarios del sistema"
+          error={error}
+          onRetry={() => void refetch()}
+        />
+      ) : isLoading && !users ? (
         <Skeleton className="h-40 w-full" />
       ) : (
         <div className="rounded-lg border">

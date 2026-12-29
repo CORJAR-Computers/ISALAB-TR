@@ -4,6 +4,11 @@ export type Theme = "light" | "dark";
 
 export type View =
   | "dashboard"
+  | "reception"
+  | "appointments"
+  | "grooming"
+  | "stays"
+  | "products"
   | "agenda"
   | "patients"
   | "clinical-history"
@@ -13,8 +18,10 @@ export type View =
   | "surgeries"
   | "vaccines"
   | "invoices"
+  | "cash"
   | "reports"
   | "qc"
+  | "services"
   | "users"
   | "audit-log"
   | "settings";

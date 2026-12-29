@@ -8,12 +8,17 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { useClinicBranding } from "@/hooks/use-queries";
 import { useUiStore } from "@/stores/ui-store";
 import logoSidebar from "@/assets/logo_sidebar.png";
-import { useEffect, useState } from "react";
+
+import { useState } from "react";
+import { toast } from "sonner";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   Cpu,
   Database,
+  Download,
   FileCheck2,
   Globe,
   HeartPulse,
@@ -21,7 +26,9 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { getAppVersion } from "@/lib/app-version";
+import { useAppVersion } from "@/hooks/use-app-version";
+import { api, getErrorMessage } from "@/lib/api";
+import { localDateISO } from "@/lib/utils";
 
 interface AboutDialogProps {
   /** true mientras la comprobación manual de actualizaciones está en curso. */
@@ -33,17 +40,36 @@ interface AboutDialogProps {
 export function AboutDialog({ checking = false, onCheckUpdate }: AboutDialogProps) {
   const aboutOpen = useUiStore((s) => s.aboutOpen);
   const setAboutOpen = useUiStore((s) => s.setAboutOpen);
-  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const { data: branding } = useClinicBranding();
+  const tagline = branding?.tagline || "Clínica Veterinaria";
+  // Misma fuente que el pie del sidebar: menú y Acerca de nunca divergen.
+  const appVersion = useAppVersion();
+  const [exporting, setExporting] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    void getAppVersion().then((v) => {
-      if (!cancelled) setAppVersion(v);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  /**
+   * Diagnóstico para soporte: versión, esquema, estado de Firebird y logs,
+   * en un ZIP (`diagnostico.txt` + `logs/`). Se escribe en el destino que elija
+   * el usuario para poder adjuntarlo.
+   */
+  const exportDiagnostics = async () => {
+    try {
+      setExporting(true);
+      const destPath = await saveDialog({
+        title: "Exportar diagnóstico",
+        defaultPath: `isalab-diagnostico-${localDateISO()}.zip`,
+        filters: [{ name: "Diagnóstico (ZIP)", extensions: ["zip"] }],
+      });
+      if (!destPath) return;
+      const written = await api.exportDiagnostics(destPath);
+      toast.success("Diagnóstico exportado", { description: written });
+    } catch (e) {
+      toast.error("No se pudo exportar el diagnóstico", {
+        description: getErrorMessage(e),
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <Dialog open={aboutOpen} onOpenChange={setAboutOpen}>
@@ -84,9 +110,7 @@ export function AboutDialog({ checking = false, onCheckUpdate }: AboutDialogProp
               <h2 className="text-xl font-bold tracking-tight mt-1 text-white">
                 ISALAB
               </h2>
-              <p className="text-xs text-white/80">
-                Sistema de Gestión & Trazabilidad para Laboratorios Veterinarios
-              </p>
+              <p className="text-xs text-white/80">{tagline}</p>
             </div>
           </div>
         </div>
@@ -126,7 +150,7 @@ export function AboutDialog({ checking = false, onCheckUpdate }: AboutDialogProp
                 <Database className="size-4 text-blue-600" /> Base de Datos
               </div>
               <p className="text-xs text-muted-foreground">
-                Firebird 5.0 Embedded (Página 16 KB)
+                Firebird 5.0 Server (red local, página 16 KB)
               </p>
             </div>
 
@@ -157,7 +181,7 @@ export function AboutDialog({ checking = false, onCheckUpdate }: AboutDialogProp
             <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-4">
               <li>Trazabilidad de muestras y validación analítica multiespecie por edad y sexo.</li>
               <li>Generación de informes de laboratorio, recetas, consentimientos, recibos y carnets de vacunación.</li>
-              <li>Auditoría nativa de acciones de usuario y almacenamiento cifrado local.</li>
+              <li>Auditoría nativa de acciones de usuario y secretos cifrados con DPAPI.</li>
             </ul>
           </div>
         </div>
@@ -168,6 +192,16 @@ export function AboutDialog({ checking = false, onCheckUpdate }: AboutDialogProp
             © 2026 <strong className="text-foreground font-semibold">CORJAR Computers Solutions</strong>. Todos los derechos reservados.
           </p>
           <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              onClick={() => void exportDiagnostics()}
+              disabled={exporting}
+            >
+              <Download className="size-3.5" />
+              {exporting ? "Exportando…" : "Exportar diagnóstico"}
+            </Button>
             {appVersion && (
               <span className="text-muted-foreground mr-1 hidden text-[11px] font-mono sm:inline">
                 v{appVersion}

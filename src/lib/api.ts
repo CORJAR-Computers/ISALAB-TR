@@ -14,6 +14,7 @@ import type {
   Breed,
   ChangePasswordInput,
   ClinicalHistory,
+  ClinicBranding,
   ClinicSettings,
   Consultation,
   ConsultationListItem,
@@ -27,7 +28,9 @@ import type {
   CreateUserInput,
   CreateVaccineInput,
   DashboardStats,
+  DbConnectionInfo,
   DbHealth,
+  DbTestResult,
   GlobalSearchResult,
   ImportPreview,
   ImportSummary,
@@ -69,7 +72,58 @@ import type {
   VaccineListItem,
   VaccineType,
   SecondaryLogo,
+  Service,
+  ServiceCategory,
+  SaveServiceCategoryInput,
+  SaveServiceInput,
+  Visit,
+  VisitListItem,
+  VisitService,
+  CreateVisitInput,
+  AddVisitServiceInput,
+  UpdateVisitServiceStatusInput,
+  Appointment,
+  AppointmentListItem,
+  CreateAppointmentInput,
+  UpdateAppointmentStatusInput,
+  GroomingSession,
+  UpsertGroomingSessionInput,
+  FinishGroomingSessionInput,
+  GroomingDayLine,
+  GroomingReminder,
+  VisitAttachment,
+  AttachmentContent,
+  ClinicAsset,
+  BackupStatus,
+  BackupSupport,
+  DatabaseBackup,
   WorklistData,
+  // Estancia e inventario (fase 6).
+  Resource,
+  ResourceBoardItem,
+  Stay,
+  StayListItem,
+  StayEvent,
+  CreateStayInput,
+  CheckOutStayInput,
+  CreateStayEventInput,
+  SaveResourceInput,
+  Product,
+  ProductStockItem,
+  StockMovement,
+  SaveProductInput,
+  CreateStockMovementInput,
+  SaveDbConnectionInput,
+  AddCashMovementInput,
+  BillingReport,
+  CashMovement,
+  CashSession,
+  CashSessionSummary,
+  CloseCashInput,
+  InvoiceBalance,
+  Payment,
+  PaymentMethod,
+  RegisterPaymentInput,
 } from "@/bindings";
 
 /** Extrae el mensaje legible de un AppError serializado por Tauri. */
@@ -89,6 +143,27 @@ export function getErrorMessage(e: unknown): string {
 export const api = {
   // ---- Diagnóstico / setup ----
   dbHealth: () => invoke<DbHealth>("db_health"),
+  getDbConnection: () => invoke<DbConnectionInfo>("get_db_connection"),
+  saveDbConnection: (input: SaveDbConnectionInput) =>
+    invoke<string>("save_db_connection", { input }),
+  testDbConnection: (input: SaveDbConnectionInput) =>
+    invoke<DbTestResult>("test_db_connection", { input }),
+  exportLocalConfig: (destPath: string) =>
+    invoke<string>("export_local_config", { destPath }),
+  getServerBackupStatus: () => invoke<BackupStatus>("get_server_backup_status"),
+  getBackupSupport: () => invoke<BackupSupport>("get_backup_support"),
+  /** Crea una copia real (.fbk) y la verifica restaurándola. */
+  createDatabaseBackup: (destPath: string) =>
+    invoke<DatabaseBackup>("create_database_backup", { destPath }),
+  /** Restaura una copia en un archivo temporal para comprobar que sirve. */
+  verifyDatabaseBackup: (backupPath: string) =>
+    invoke<DatabaseBackup>("verify_database_backup", { backupPath }),
+  /** Reenvía al log en disco de Rust un error o aviso de la UI. */
+  logFrontend: (level: string, message: string, context?: string | null) =>
+    invoke<void>("log_frontend", { level, message, context: context ?? null }),
+  /** Escribe el diagnóstico exportable (versión, esquema, Firebird, logs). */
+  exportDiagnostics: (destPath: string) =>
+    invoke<string>("export_diagnostics", { destPath }),
 
   // ---- Catálogos ----
   listSpecies: () => invoke<Species[]>("list_species"),
@@ -193,6 +268,8 @@ export const api = {
     invoke<ResultAttachment>("attach_result_file", { resultId, sourcePath }),
   deleteResultAttachment: (id: number) =>
     invoke<void>("delete_result_attachment", { id }),
+  getResultAttachmentContent: (id: number) =>
+    invoke<AttachmentContent>("get_result_attachment_content", { id }),
 
   // ---- Equipos analizadores y rangos de referencia ----
   listAnalyzers: () => invoke<Analyzer[]>("list_analyzers"),
@@ -231,18 +308,25 @@ export const api = {
     invoke<void>("delete_analyzer_import_job", { jobId }),
 
   // ---- Configuración ----
+  getClinicBranding: () => invoke<ClinicBranding>("get_clinic_branding"),
   getClinicSettings: () => invoke<ClinicSettings>("get_clinic_settings"),
   saveClinicSettings: (input: ClinicSettings) =>
     invoke<ClinicSettings>("save_clinic_settings", { input }),
   importClinicLogo: (sourcePath: string) =>
-    invoke<string>("import_clinic_logo", { sourcePath }),
+    invoke<ClinicAsset>("import_clinic_logo", { sourcePath }),
   importPkcs12: (sourcePath: string, password: string) =>
-    invoke<string>("import_pkcs12", { sourcePath, password }),
+    invoke<ClinicAsset>("import_pkcs12", { sourcePath, password }),
   listSecondaryLogos: () => invoke<SecondaryLogo[]>("list_secondary_logos"),
   importSecondaryLogo: (name: string, sourcePath: string) =>
     invoke<SecondaryLogo>("import_secondary_logo", { name, sourcePath }),
   deleteSecondaryLogo: (id: number) =>
     invoke<null>("delete_secondary_logo", { id }),
+  deleteClinicLogo: () => invoke<null>("delete_clinic_logo"),
+  getClinicLogoContent: () => invoke<Uint8Array | null>("get_clinic_logo_content"),
+  getSecondaryLogoContent: (id: number) =>
+    invoke<Uint8Array | null>("get_secondary_logo_content", { id }),
+  deletePkcs12: () => invoke<null>("delete_pkcs12"),
+  getPkcs12Content: () => invoke<Uint8Array | null>("get_pkcs12_content"),
 
   // ---- Autenticación ----
   login: (input: LoginInput) => invoke<SessionUser>("login", { input }),
@@ -287,8 +371,16 @@ export const api = {
   ) => invoke<string>("export_results_csv", { destPath, status, search }),
 
   // ---- Reportes PDF ----
-  generateReport: (sampleId: number, overrideLogoPath?: string | null, saveLogoPreference?: boolean | null) =>
-    invoke<ReportFile>("generate_clinical_report", { sampleId, overrideLogoPath, saveLogoPreference }),
+  generateReport: (
+    sampleId: number,
+    overrideLogoId?: number | null,
+    saveLogoPreference?: boolean | null,
+  ) =>
+    invoke<ReportFile>("generate_clinical_report", {
+      sampleId,
+      overrideLogoId,
+      saveLogoPreference,
+    }),
   generateFormulaMedica: (consultationId: number) =>
     invoke<ReportFile>("generate_formula_medica", { consultationId }),
   generateConsentimiento: (surgeryId: number) =>
@@ -332,6 +424,37 @@ export const api = {
   getInvoice: (id: number) => invoke<Invoice | null>("get_invoice", { id }),
   setInvoiceStatus: (id: number, status: string) =>
     invoke<Invoice>("set_invoice_status", { id, status }),
+  listPaymentMethods: (includeInactive?: boolean | null) =>
+    invoke<PaymentMethod[]>("list_payment_methods", {
+      includeInactive: includeInactive ?? false,
+    }),
+  registerPayment: (input: RegisterPaymentInput) =>
+    invoke<Payment>("register_payment", { input }),
+  getInvoiceBalance: (invoiceId: number) =>
+    invoke<InvoiceBalance>("get_invoice_balance", { invoiceId }),
+  listInvoicePayments: (invoiceId: number) =>
+    invoke<Payment[]>("list_invoice_payments", { invoiceId }),
+  voidPayment: (paymentId: number, reason: string) =>
+    invoke<Payment>("void_payment", { paymentId, reason }),
+  getBillingReport: (from: string, to: string) =>
+    invoke<BillingReport>("get_billing_report", { from, to }),
+
+  // ---- Caja ----
+  getOpenCashSession: () => invoke<CashSession | null>("get_open_cash_session"),
+  openCashSession: (openingFloat: number, notes: string | null) =>
+    invoke<CashSession>("open_cash_session", { openingFloat, notes }),
+  addCashMovement: (input: AddCashMovementInput) =>
+    invoke<CashMovement>("add_cash_movement", { input }),
+  listCashMovements: (sessionId: number | null) =>
+    invoke<CashMovement[]>("list_cash_movements", { sessionId }),
+  getCashSessionSummary: (sessionId: number | null) =>
+    invoke<CashSessionSummary>("get_cash_session_summary", { sessionId }),
+  closeCashSession: (input: CloseCashInput) =>
+    invoke<CashSessionSummary>("close_cash_session", { input }),
+  listCashSessions: (limit: number | null) =>
+    invoke<CashSession[]>("list_cash_sessions", { limit }),
+  generateCashClosePdf: (sessionId: number) =>
+    invoke<ReportFile>("generate_cash_close_pdf", { sessionId }),
 
   // ---- Órdenes de laboratorio ----
   createLabOrder: (input: CreateLabOrderInput) =>
@@ -350,10 +473,147 @@ export const api = {
   getOrderForSample: (sampleId: number) =>
     invoke<LabOrder | null>("get_order_for_sample", { sampleId }),
 
+  // ---- Catálogo de servicios (clínica) ----
+  listServiceCategories: () =>
+    invoke<ServiceCategory[]>("list_service_categories"),
+  listAllServiceCategories: () =>
+    invoke<ServiceCategory[]>("list_all_service_categories"),
+  saveServiceCategory: (input: SaveServiceCategoryInput) =>
+    invoke<ServiceCategory>("save_service_category", { input }),
+  deleteServiceCategory: (id: number) =>
+    invoke<void>("delete_service_category", { id }),
+  listServices: (
+    categoryId: number | null,
+    search: string | null,
+    includeInactive?: boolean,
+  ) =>
+    invoke<Service[]>("list_services", {
+      categoryId,
+      search,
+      includeInactive: includeInactive ?? false,
+    }),
+  getService: (id: number) => invoke<Service | null>("get_service", { id }),
+  saveService: (input: SaveServiceInput) =>
+    invoke<Service>("save_service", { input }),
+  setServiceActive: (id: number, active: boolean) =>
+    invoke<Service>("set_service_active", { id, active }),
+
+  // ---- Recepción de la clínica (visitas) ----
+  listVisits: (date: string | null, status: string | null, search: string | null) =>
+    invoke<VisitListItem[]>("list_visits", { date, status, search }),
+  getVisit: (id: number) => invoke<Visit | null>("get_visit", { id }),
+  createVisit: (input: CreateVisitInput) =>
+    invoke<Visit>("create_visit", { input }),
+  setVisitStatus: (id: number, status: string) =>
+    invoke<Visit>("set_visit_status", { id, status }),
+  addVisitService: (visitId: number, input: AddVisitServiceInput) =>
+    invoke<VisitService>("add_visit_service", { visitId, input }),
+  removeVisitService: (visitId: number, lineId: number) =>
+    invoke<void>("remove_visit_service", { visitId, lineId }),
+  updateVisitServiceStatus: (
+    visitId: number,
+    lineId: number,
+    input: UpdateVisitServiceStatusInput,
+  ) => invoke<VisitService>("update_visit_service_status", { visitId, lineId, input }),
+  checkoutVisit: (visitId: number, paymentMethod: string | null, notes: string | null) =>
+    invoke<Invoice>("checkout_visit", { visitId, paymentMethod, notes }),
+
+  // ---- Agenda generalizada (citas) ----
+  /** Citas de una ventana de fechas (`from`/`to` inclusive, YYYY-MM-DD). */
+  listAppointments: (
+    from: string,
+    to: string,
+    status: string | null,
+    professionalId: number | null,
+  ) =>
+    invoke<AppointmentListItem[]>("list_appointments", {
+      from,
+      to,
+      status,
+      professionalId,
+    }),
+  getAppointment: (id: number) => invoke<Appointment | null>("get_appointment", { id }),
+  createAppointment: (input: CreateAppointmentInput) =>
+    invoke<Appointment>("create_appointment", { input }),
+  setAppointmentStatus: (
+    id: number,
+    input: UpdateAppointmentStatusInput,
+  ) => invoke<Appointment>("set_appointment_status", { id, input }),
+  cancelAppointment: (id: number) => invoke<Appointment>("cancel_appointment", { id }),
+  checkInAppointment: (id: number) => invoke<Visit>("check_in_appointment", { id }),
+
+  // ---- Peluquería (sesiones y adjuntos de visita) ----
+  getGroomingSession: (visitServiceId: number) =>
+    invoke<GroomingSession | null>("get_grooming_session", { visitServiceId }),
+  upsertGroomingSession: (input: UpsertGroomingSessionInput) =>
+    invoke<GroomingSession>("upsert_grooming_session", { input }),
+  finishGroomingSession: (
+    visitServiceId: number,
+    input: FinishGroomingSessionInput,
+  ) => invoke<GroomingSession>("finish_grooming_session", { visitServiceId, input }),
+  listGroomingDay: (date: string) =>
+    invoke<GroomingDayLine[]>("list_grooming_day", { date }),
+  listGroomingReminders: () =>
+    invoke<GroomingReminder[]>("list_grooming_reminders"),
+  listVisitAttachments: (visitId: number) =>
+    invoke<VisitAttachment[]>("list_visit_attachments", { visitId }),
+  addVisitAttachment: (sourcePath: string, visitId: number, kind: string | null) =>
+    invoke<VisitAttachment>("add_visit_attachment", {
+      sourcePath,
+      input: { visitId, kind },
+    }),
+  deleteVisitAttachment: (id: number) =>
+    invoke<void>("delete_visit_attachment", { id }),
+  getVisitAttachmentContent: (id: number) =>
+    invoke<AttachmentContent>("get_visit_attachment_content", { id }),
+  openVisitAttachment: (id: number) => invoke<void>("open_visit_attachment", { id }),
+
+  // ---- Estancia (guardería, hospedaje, hospitalización) ----
+  listResources: (includeInactive: boolean | null) =>
+    invoke<Resource[]>("list_resources", { includeInactive }),
+  listResourceBoard: () =>
+    invoke<ResourceBoardItem[]>("list_resource_board"),
+  saveResource: (input: SaveResourceInput) =>
+    invoke<Resource>("save_resource", { input }),
+  listStays: (
+    status: string | null,
+    kind: string | null,
+    patientId: number | null,
+  ) => invoke<StayListItem[]>("list_stays", { status, kind, patientId }),
+  getStay: (id: number) => invoke<Stay | null>("get_stay", { id }),
+  createStay: (input: CreateStayInput) => invoke<Stay>("create_stay", { input }),
+  checkOutStay: (id: number, input: CheckOutStayInput) =>
+    invoke<Stay>("check_out_stay", { id, input }),
+  cancelStay: (id: number) => invoke<Stay>("cancel_stay", { id }),
+  addStayEvent: (stayId: number, input: CreateStayEventInput) =>
+    invoke<StayEvent>("add_stay_event", { stayId, input }),
+  listStayEvents: (stayId: number) =>
+    invoke<StayEvent[]>("list_stay_events", { stayId }),
+
+  // ---- Catálogo de productos e inventario ----
+  listProducts: (
+    search: string | null,
+    category: string | null,
+    includeInactive: boolean | null,
+  ) =>
+    invoke<ProductStockItem[]>("list_products", {
+      search,
+      category,
+      includeInactive,
+    }),
+  getProduct: (id: number) => invoke<Product | null>("get_product", { id }),
+  saveProduct: (input: SaveProductInput) =>
+    invoke<Product>("save_product", { input }),
+  setProductActive: (id: number, active: boolean) =>
+    invoke<Product>("set_product_active", { id, active }),
+  addStockMovement: (input: CreateStockMovementInput) =>
+    invoke<StockMovement>("add_stock_movement", { input }),
+  listStockMovements: (productId: number | null, limit: number | null) =>
+    invoke<StockMovement[]>("list_stock_movements", { productId, limit }),
+
   // ---- Búsqueda global (paleta Ctrl+K) ----
   globalSearch: (query: string) =>
     invoke<GlobalSearchResult[]>("global_search", { query }),
-
   // ---- Dashboard ----
   getDashboardStats: () => invoke<DashboardStats>("get_dashboard_stats"),
 

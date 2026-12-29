@@ -8,6 +8,7 @@ pub mod csv;
 pub mod csv_parse;
 pub mod db;
 pub mod error;
+pub mod logging;
 pub mod models;
 pub mod pdf_templates;
 pub mod repositories;
@@ -36,8 +37,18 @@ use crate::commands::analyzers::{
     list_analyzers, list_reference_ranges, set_analyzer_active, update_analyzer,
     update_reference_range,
 };
-use crate::commands::attachments::{attach_result_file, delete_result_attachment};
+use crate::commands::appointments::{
+    cancel_appointment, check_in_appointment, create_appointment, get_appointment,
+    list_appointments, set_appointment_status,
+};
+use crate::commands::attachments::{
+    attach_result_file, delete_result_attachment, get_result_attachment_content,
+};
 use crate::commands::auth::{get_session, list_audit_log, login, logout};
+use crate::commands::cash::{
+    add_cash_movement, close_cash_session, get_cash_session_summary, get_open_cash_session,
+    list_cash_movements, list_cash_sessions, open_cash_session,
+};
 use crate::commands::catalog::{
     create_analyte, list_analytes, list_breeds, list_sample_types, list_species, list_vaccine_types,
 };
@@ -46,8 +57,17 @@ use crate::commands::clinical_history::{
     set_consultation_status,
 };
 use crate::commands::dashboard::get_dashboard_stats;
-use crate::commands::db::{create_local_backup, db_health};
+use crate::commands::db::{
+    create_database_backup, db_health, export_local_config, get_backup_support, get_db_connection,
+    get_server_backup_status, save_db_connection, test_db_connection, verify_database_backup,
+};
+use crate::commands::diagnostics::{export_diagnostics, log_frontend};
 use crate::commands::exports::{export_results_csv, export_samples_csv};
+use crate::commands::grooming::{
+    add_visit_attachment, delete_visit_attachment, finish_grooming_session, get_grooming_session,
+    get_visit_attachment_content, list_grooming_day, list_grooming_reminders,
+    list_visit_attachments, open_visit_attachment, upsert_grooming_session,
+};
 use crate::commands::import::{import_analyzer_results, preview_analyzer_import};
 use crate::commands::invoices::{
     count_invoices, create_invoice, get_invoice, list_invoices, set_invoice_status,
@@ -64,14 +84,22 @@ use crate::commands::patients::{
     create_patient, get_patient, get_patient_by_code, get_patient_lab_trends, list_owners,
     list_patients,
 };
+use crate::commands::payments::{
+    get_billing_report, get_invoice_balance, list_invoice_payments, list_payment_methods,
+    register_payment, void_payment,
+};
+use crate::commands::products::{
+    add_stock_movement, get_product, list_products, list_stock_movements, save_product,
+    set_product_active,
+};
 use crate::commands::qc::{
     delete_qc_material, delete_qc_run, get_qc_chart, list_qc_analyzer_status, list_qc_materials,
     list_qc_runs, list_qc_targets, record_qc_run, save_qc_material,
 };
 use crate::commands::reports::{
-    generate_carnet_vacunacion, generate_certificado_cirugia, generate_clinical_report,
-    generate_consentimiento, generate_formula_medica, generate_recibo_invoice,
-    generate_sample_labels, list_reports, open_report_file,
+    generate_carnet_vacunacion, generate_cash_close_pdf, generate_certificado_cirugia,
+    generate_clinical_report, generate_consentimiento, generate_formula_medica,
+    generate_recibo_invoice, generate_sample_labels, list_reports, open_report_file,
 };
 use crate::commands::samples::{
     count_samples, create_sample, delete_lab_result, get_sample, get_worklist, list_sample_events,
@@ -79,15 +107,29 @@ use crate::commands::samples::{
     set_sample_quality, set_sample_status,
 };
 use crate::commands::search::global_search;
+use crate::commands::services::{
+    delete_service_category, get_service, list_all_service_categories, list_service_categories,
+    list_services, save_service, save_service_category, set_service_active,
+};
 use crate::commands::settings::{
-    delete_secondary_logo, get_clinic_settings, import_clinic_logo, import_pkcs12,
-    import_secondary_logo, list_secondary_logos, save_clinic_settings,
+    delete_clinic_logo, delete_pkcs12, delete_secondary_logo, get_clinic_branding,
+    get_clinic_logo_content, get_clinic_settings, get_pkcs12_content, get_secondary_logo_content,
+    import_clinic_logo, import_pkcs12, import_secondary_logo, list_secondary_logos,
+    save_clinic_settings,
+};
+use crate::commands::stays::{
+    add_stay_event, cancel_stay, check_out_stay, create_stay, get_stay, list_resource_board,
+    list_resources, list_stay_events, list_stays, save_resource,
 };
 use crate::commands::surgeries::{
     count_surgeries, create_surgery, list_surgeries, set_surgery_status,
 };
 use crate::commands::users::{change_password, create_user, list_users};
 use crate::commands::vaccines::{create_vaccine, list_vaccines};
+use crate::commands::visits::{
+    add_visit_service, checkout_visit, create_visit, get_visit, list_visits, remove_visit_service,
+    set_visit_status, update_visit_service_status,
+};
 use crate::state::AppState;
 
 /// Dimensiones (lógicas) de la ventana tras recortarlas al área de trabajo
@@ -104,14 +146,69 @@ fn fitted_size(cur: (f64, f64), wa: (f64, f64), min: (f64, f64)) -> Option<(f64,
     Some((cur.0.min(wa.0).max(min.0), cur.1.min(wa.1).max(min.1)))
 }
 
-fn specta_builder() -> Builder<tauri::Wry> {
+pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
+        // Sin esto specta-typescript 0.0.12 imprime *todo* `f64` como
+        // `number | null` (aunque no sea `Option`), así que el bindings.ts
+        // regenerado no compila contra la UI (specta-rs/specta#569). La regla
+        // `enable_lossless_floats` remapea los primitivos float a
+        // `specta_typescript::Number`, que imprime `number`; los `Option<f64>`
+        // siguen siendo `number | null` porque el remapeo entra dentro del
+        // `Nullable`. Es seguro aquí: el IPC de Tauri pasa por serde_json y
+        // nunca transporta NaN ni ±Infinity.
+        // `empty()` (y no `default()`) para no arrastrar las reglas de
+        // bytes/Url/chrono, que cambiarían los tipos de esos campos y añadirían
+        // conversiones en runtime a los bindings: aquí solo queremos los floats.
+        .semantic_types(
+            specta_typescript::semantic::Configuration::empty().enable_lossless_floats(),
+        )
         .commands(collect_commands![
             db_health,
+            log_frontend,
+            export_diagnostics,
+            get_db_connection,
+            save_db_connection,
+            test_db_connection,
             global_search,
-            create_local_backup,
+            export_local_config,
+            get_server_backup_status,
+            get_backup_support,
+            create_database_backup,
+            verify_database_backup,
             export_samples_csv,
             export_results_csv,
+            list_service_categories,
+            list_all_service_categories,
+            save_service_category,
+            delete_service_category,
+            list_services,
+            get_service,
+            save_service,
+            set_service_active,
+            list_visits,
+            get_visit,
+            create_visit,
+            set_visit_status,
+            add_visit_service,
+            remove_visit_service,
+            update_visit_service_status,
+            checkout_visit,
+            list_appointments,
+            get_appointment,
+            create_appointment,
+            set_appointment_status,
+            cancel_appointment,
+            check_in_appointment,
+            get_grooming_session,
+            upsert_grooming_session,
+            finish_grooming_session,
+            list_grooming_day,
+            list_grooming_reminders,
+            list_visit_attachments,
+            add_visit_attachment,
+            delete_visit_attachment,
+            get_visit_attachment_content,
+            open_visit_attachment,
             list_species,
             list_breeds,
             list_sample_types,
@@ -165,6 +262,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             delete_qc_run,
             get_qc_chart,
             list_qc_analyzer_status,
+            get_clinic_branding,
             get_clinic_settings,
             save_clinic_settings,
             import_clinic_logo,
@@ -172,6 +270,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             list_secondary_logos,
             import_secondary_logo,
             delete_secondary_logo,
+            get_clinic_logo_content,
+            delete_clinic_logo,
+            get_secondary_logo_content,
+            delete_pkcs12,
+            get_pkcs12_content,
             test_groq_connection,
             login,
             logout,
@@ -202,9 +305,24 @@ fn specta_builder() -> Builder<tauri::Wry> {
             count_invoices,
             get_invoice,
             set_invoice_status,
+            list_payment_methods,
+            register_payment,
+            void_payment,
+            get_billing_report,
+            get_invoice_balance,
+            list_invoice_payments,
+            get_open_cash_session,
+            open_cash_session,
+            add_cash_movement,
+            list_cash_movements,
+            get_cash_session_summary,
+            close_cash_session,
+            list_cash_sessions,
+            generate_cash_close_pdf,
             get_dashboard_stats,
             attach_result_file,
             delete_result_attachment,
+            get_result_attachment_content,
             list_audit_log,
             interpret_lab_results,
             get_patient_lab_trends,
@@ -224,6 +342,23 @@ fn specta_builder() -> Builder<tauri::Wry> {
             list_analyzer_import_jobs,
             list_failed_analyzer_imports,
             delete_analyzer_import_job,
+            // Estancia e inventario (fase 6).
+            list_resources,
+            list_resource_board,
+            save_resource,
+            list_stays,
+            get_stay,
+            create_stay,
+            check_out_stay,
+            cancel_stay,
+            add_stay_event,
+            list_stay_events,
+            list_products,
+            get_product,
+            save_product,
+            set_product_active,
+            add_stock_movement,
+            list_stock_movements,
         ])
         // Tipos expuestos para la UI (eventos Firebird → Tauri, auditoría).
         .typ::<crate::models::sample::SampleChangedEvent>()
@@ -241,6 +376,71 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<crate::models::analyzer_source::AnalyzerSource>()
         .typ::<crate::models::analyzer_source::SaveAnalyzerSourceInput>()
         .typ::<crate::models::analyzer_source::AnalyzerImportJob>()
+        // Catálogo de servicios (fase clínica 1).
+        .typ::<crate::models::service::ServiceCategory>()
+        .typ::<crate::models::service::Service>()
+        .typ::<crate::models::service::SaveServiceCategoryInput>()
+        .typ::<crate::models::service::SaveServiceInput>()
+        // Recepción de la clínica (fase 2).
+        .typ::<crate::models::visit::Visit>()
+        .typ::<crate::models::visit::VisitService>()
+        .typ::<crate::models::visit::VisitListItem>()
+        .typ::<crate::models::visit::CreateVisitInput>()
+        .typ::<crate::models::visit::AddVisitServiceInput>()
+        .typ::<crate::models::visit::UpdateVisitServiceStatusInput>()
+        // Agenda generalizada (fase 3).
+        .typ::<crate::models::appointment::Appointment>()
+        .typ::<crate::models::appointment::AppointmentListItem>()
+        .typ::<crate::models::appointment::CreateAppointmentInput>()
+        .typ::<crate::models::appointment::UpdateAppointmentStatusInput>()
+        // Peluquería (fase 4).
+        .typ::<crate::models::grooming::GroomingSession>()
+        .typ::<crate::models::grooming::UpsertGroomingSessionInput>()
+        .typ::<crate::models::grooming::FinishGroomingSessionInput>()
+        .typ::<crate::models::grooming::VisitAttachment>()
+        .typ::<crate::models::grooming::AddVisitAttachmentInput>()
+        .typ::<crate::models::grooming::GroomingDayLine>()
+        .typ::<crate::models::grooming::GroomingReminder>()
+        // Archivos y certificados como BLOB (Fase 6).
+        .typ::<crate::models::attachment::AttachmentContent>()
+        .typ::<crate::models::settings::ClinicAsset>()
+        .typ::<crate::commands::db::BackupStatus>()
+        .typ::<crate::commands::db::BackupSupport>()
+        .typ::<crate::commands::db::DatabaseBackup>()
+        // Estancia e inventario (fase 6).
+        .typ::<crate::models::stay::Resource>()
+        .typ::<crate::models::stay::ResourceBoardItem>()
+        .typ::<crate::models::stay::Stay>()
+        .typ::<crate::models::stay::StayListItem>()
+        .typ::<crate::models::stay::StayEvent>()
+        .typ::<crate::models::stay::CreateStayInput>()
+        .typ::<crate::models::stay::CheckOutStayInput>()
+        .typ::<crate::models::stay::CreateStayEventInput>()
+        .typ::<crate::models::stay::SaveResourceInput>()
+        .typ::<crate::models::product::Product>()
+        .typ::<crate::models::product::ProductStockItem>()
+        .typ::<crate::models::product::StockMovement>()
+        .typ::<crate::models::product::SaveProductInput>()
+        .typ::<crate::models::product::CreateStockMovementInput>()
+        // Cobros, abonos y caja (fase 7).
+        .typ::<crate::models::payment::PaymentMethod>()
+        .typ::<crate::models::payment::PaymentLine>()
+        .typ::<crate::models::payment::PaymentAllocation>()
+        .typ::<crate::models::payment::Payment>()
+        .typ::<crate::models::payment::InvoiceBalance>()
+        .typ::<crate::models::payment::CreatePaymentLineInput>()
+        .typ::<crate::models::payment::CreatePaymentAllocationInput>()
+        .typ::<crate::models::payment::RegisterPaymentInput>()
+        .typ::<crate::models::payment::BillingMethodTotal>()
+        .typ::<crate::models::payment::BillingReport>()
+        .typ::<crate::models::cash::CashSession>()
+        .typ::<crate::models::cash::CashMovement>()
+        .typ::<crate::models::cash::CashMethodTotal>()
+        .typ::<crate::models::cash::CashCountLine>()
+        .typ::<crate::models::cash::CashSessionSummary>()
+        .typ::<crate::models::cash::AddCashMovementInput>()
+        .typ::<crate::models::cash::CashCountInput>()
+        .typ::<crate::models::cash::CloseCashInput>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -269,10 +469,31 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            // Log rotativo en <app_data>/logs antes de tocar la base: si el
+            // arranque falla, el motivo queda en disco y no solo en la UI.
+            let app_data = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            crate::logging::init(&app_data);
+            crate::logging::info(
+                "app",
+                &format!("iniciando ISALAB {}", app.package_info().version),
+            );
+
             let state = AppState::init(app.handle());
             // Supervisor de fuentes de analizadores (carpetas vigiladas) en
             // segundo plano; sondea las fuentes habilitadas cada 3 s.
             crate::sources::start_supervisor(state.pool.clone());
+            // Copia automática (solo modo remoto): un hilo propio comprueba si
+            // la última copia verificada tiene más de 24 h y, si toca, crea y
+            // verifica un `.fbk` en <app_data>/backups con retención. Ni la
+            // ventana ni el arranque esperan a gbak.
+            crate::db::backup::spawn_auto_backup(
+                state.db.clone(),
+                state.pool.clone(),
+                app_data.clone(),
+            );
             app.manage(state);
 
             // Splash screen: la ventana principal arranca oculta; la UI avisa

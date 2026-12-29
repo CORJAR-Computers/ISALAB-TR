@@ -1,4 +1,5 @@
 export { useDbHealth } from "./use-db-health";
+export { useServerBackupStatus, useCreateBackupNow } from "./use-backup";
 export {
   useSpecies,
   useBreeds,
@@ -70,9 +71,13 @@ export {
   useDeleteAnalyzerImportJob,
 } from "./use-analyzer-sources";
 export {
+  useClinicBranding,
   useClinicSettings,
   useSaveClinicSettings,
   useImportClinicLogo,
+  useDeleteClinicLogo,
+  useImportPkcs12,
+  useDeletePkcs12,
   useSecondaryLogos,
   useImportSecondaryLogo,
   useDeleteSecondaryLogo,
@@ -99,6 +104,22 @@ export {
   useCreateInvoice,
   useSetInvoiceStatus,
 } from "./use-invoices";
+export {
+  usePaymentMethods,
+  useInvoiceBalance,
+  useInvoicePayments,
+  useOpenCashSession,
+  useOpenCash,
+  useRegisterPayment,
+  useVoidPayment,
+} from "./use-payments";
+export {
+  useCashSummary,
+  useCashMovements,
+  useCashSessions,
+  useAddCashMovement,
+  useCloseCash,
+} from "./use-cash";
 export { useGlobalSearch } from "./use-search";
 export {
   useLabOrders,
@@ -118,13 +139,72 @@ export {
 } from "./use-notifications";
 export { useDashboardStats } from "./use-dashboard";
 export {
+  useServiceCategories,
+  useAllServiceCategories,
+  useServices,
+  useService,
+  useSaveService,
+  useSaveServiceCategory,
+  useDeleteServiceCategory,
+  useSetServiceActive,
+} from "./use-services";
+export {
+  useVisits,
+  useVisit,
+  useCreateVisit,
+  useSetVisitStatus,
+  useAddVisitService,
+  useRemoveVisitService,
+  useUpdateVisitServiceStatus,
+  useCheckoutVisit,
+} from "./use-visits";
+export {
+  useAppointments,
+  useCreateAppointment,
+  useSetAppointmentStatus,
+  useCancelAppointment,
+  useCheckInAppointment,
+} from "./use-appointments";
+export {
+  useGroomingSession,
+  useGroomingDay,
+  useGroomingReminders,
+  useVisitAttachments,
+  useUpsertGroomingSession,
+  useFinishGroomingSession,
+  useAddVisitAttachment,
+  useDeleteVisitAttachment,
+} from "./use-grooming";
+export {
   useReports,
+  useBillingReport,
   useGenerateReport,
   useGenerateSampleLabels,
   useGenerateFormulaMedica,
   useGenerateConsentimiento,
   useGenerateReciboInvoice,
+  useGenerateCashClosePdf,
   useGenerateCertificadoCirugia,
   useGenerateCarnetVacunacion,
 } from "./use-reports";
+export {
+  useResources,
+  useResourceBoard,
+  useStays,
+  useStay,
+  useStayEvents,
+  useSaveResource,
+  useCreateStay,
+  useCheckOutStay,
+  useCancelStay,
+  useAddStayEvent,
+} from "./use-stays";
+export {
+  useProducts,
+  useProduct,
+  useStockMovements,
+  useSaveProduct,
+  useSetProductActive,
+  useAddStockMovement,
+} from "./use-products";
 export { useAuditLog } from "./use-audit";

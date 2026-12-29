@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect } from "react";
-import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { AlertTriangle, Loader2, RefreshCw, ServerCog } from "lucide-react";
 import { emit } from "@tauri-apps/api/event";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { TopBar } from "@/components/layout/TopBar";
@@ -16,9 +16,11 @@ import { useSessionTimeout } from "@/hooks/use-session-timeout";
 import { useAppUpdater } from "@/hooks/use-app-updater";
 import { UpdateDialog } from "@/components/layout/UpdateDialog";
 import { useSessionStore } from "@/stores/session-store";
-import { api } from "@/lib/api";
+import { api, getErrorMessage } from "@/lib/api";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { GlobalSearchPalette } from "@/features/search/GlobalSearchPalette";
+import { DbConnectionDialog } from "@/features/db/DbConnectionDialog";
+import { DB_STATUS_LABEL } from "@/lib/db-status";
 
 // Code-splitting: cada pagina se carga solo cuando el usuario navega a ella.
 const DashboardPage = lazy(() =>
@@ -51,6 +53,9 @@ const VaccinesPage = lazy(() =>
 const InvoicesPage = lazy(() =>
   import("@/features/invoices/InvoicesPage").then((m) => ({ default: m.InvoicesPage })),
 );
+const CashPage = lazy(() =>
+  import("@/features/cash/CashPage").then((m) => ({ default: m.CashPage })),
+);
 const ReportsPage = lazy(() =>
   import("@/features/reports/ReportsPage").then((m) => ({ default: m.ReportsPage })),
 );
@@ -65,6 +70,24 @@ const UsersPage = lazy(() =>
 );
 const AuditLogPage = lazy(() =>
   import("@/features/audit/AuditLogPage").then((m) => ({ default: m.AuditLogPage })),
+);
+const ServicesPage = lazy(() =>
+  import("@/features/services/ServicesPage").then((m) => ({ default: m.ServicesPage })),
+);
+const ReceptionPage = lazy(() =>
+  import("@/features/reception/ReceptionPage").then((m) => ({ default: m.ReceptionPage })),
+);
+const AppointmentCalendar = lazy(() =>
+  import("@/features/agenda/AppointmentCalendar").then((m) => ({ default: m.AppointmentCalendar })),
+);
+const GroomingPage = lazy(() =>
+  import("@/features/grooming/GroomingPage").then((m) => ({ default: m.GroomingPage })),
+);
+const StaysPage = lazy(() =>
+  import("@/features/stays/StaysPage").then((m) => ({ default: m.StaysPage })),
+);
+const ProductsPage = lazy(() =>
+  import("@/features/products/ProductsPage").then((m) => ({ default: m.ProductsPage })),
 );
 
 /** Fallback mientras se carga la pagina. */
@@ -86,6 +109,10 @@ export default function App() {
   const closeChangePassword = useSessionStore((s) => s.closeChangePassword);
   const mustChangePassword = session?.mustChangePassword === true;
   const { data: health, refetch: refetchHealth } = useDbHealth();
+  const [dbDialogOpen, setDbDialogOpen] = useState(false);
+  // Fallo al restaurar la sesión (base caída, IPC roto…). No es lo mismo que
+  // "no hay sesión": el usuario necesita ver por qué se le pide login otra vez.
+  const [bootError, setBootError] = useState<string | null>(null);
 
   useFirebirdEvents();
   useSessionTimeout();
@@ -98,11 +125,27 @@ export default function App() {
 
   // Restaura la sesión local al abrir la ventana.
   useEffect(() => {
+    let cancelled = false;
     api
       .getSession()
-      .then((user) => useSessionStore.getState().setSession(user))
-      .catch(() => useSessionStore.getState().setSession(null))
-      .finally(() => useSessionStore.getState().setHydrated(true));
+      .then((user) => {
+        if (!cancelled) useSessionStore.getState().setSession(user);
+      })
+      .catch((error: unknown) => {
+        // Un error aquí no equivale a "sin sesión": si la base está caída el
+        // login también fallará. Antes se descartaba y el usuario veía el
+        // formulario de login sin ninguna pista.
+        console.error("[bootstrap] no se pudo restaurar la sesión", error);
+        if (cancelled) return;
+        useSessionStore.getState().setSession(null);
+        setBootError(getErrorMessage(error));
+      })
+      .finally(() => {
+        if (!cancelled) useSessionStore.getState().setHydrated(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Cuando la app está lista, avisa a Rust para cerrar la ventana splash
@@ -110,7 +153,11 @@ export default function App() {
   useEffect(() => {
     if (!hydrated) return;
     try {
-      void emit("app-ready").catch(() => {});
+      void emit("app-ready").catch((error: unknown) => {
+        // Si el evento no llega, la ventana splash no se cierra: dejarlo en el
+        // log es la única pista para diagnosticarlo.
+        console.error("[bootstrap] no se pudo emitir app-ready", error);
+      });
     } catch {
       /* navegador sin runtime Tauri: ignorar */
     }
@@ -130,10 +177,22 @@ export default function App() {
 
   // Puerta de autenticación.
   if (!session) {
-    return <LoginPage />;
+    return (
+      <>
+        {bootError && (
+          <div
+            role="alert"
+            className="border-destructive/30 bg-destructive/10 text-destructive fixed inset-x-0 top-0 z-50 border-b px-4 py-2 text-center text-xs"
+          >
+            No se pudo restaurar la sesión anterior: {bootError}
+          </div>
+        )}
+        <LoginPage />
+      </>
+    );
   }
 
-  const firebirdMissing = health && !health.ok && !health.fbclientFound;
+  const dbDown = health ? !health.ok : false;
 
   return (
     <ErrorBoundary FallbackComponent={GlobalErrorFallback}>
@@ -144,6 +203,7 @@ export default function App() {
           onCheckUpdate={updater.checkNow}
         />
         <GlobalSearchPalette />
+        <DbConnectionDialog open={dbDialogOpen} onOpenChange={setDbDialogOpen} />
         <ChangePasswordDialog
           open={mustChangePassword || changePasswordOpen}
           onOpenChange={mustChangePassword ? () => {} : closeChangePassword}
@@ -162,56 +222,67 @@ export default function App() {
         <div className="lg:pl-64">
           <TopBar />
 
-          {/* Banner de configuración de Firebird Embedded */}
-          {firebirdMissing && (
-            <div className="border-b bg-warning/10 px-4 py-3 lg:px-6">
+          {/* Banner de estado de la base de datos (servidor o local) */}
+          {dbDown && health && (
+            <div className="border-destructive/30 bg-destructive/5 border-b px-4 py-3 lg:px-6">
               <div className="mx-auto flex max-w-6xl flex-col gap-3 sm:flex-row sm:items-center">
                 <div className="flex items-start gap-3">
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/20">
-                    <AlertTriangle className="size-4.5 text-warning" />
+                  <span className="bg-destructive/15 flex size-8 shrink-0 items-center justify-center rounded-lg">
+                    <AlertTriangle className="text-destructive size-4.5" />
                   </span>
                   <div>
                     <p className="text-sm font-semibold">
-                      Motor Firebird Embedded no encontrado
+                      {DB_STATUS_LABEL[health.status]}
                     </p>
                     <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">
-                      Copia <code className="font-mono">fbclient.dll</code> de
-                      Firebird 5 en{" "}
-                      <code className="font-mono">src-tauri/binaries/firebird/</code>{" "}
-                      (ver README). La base de datos se creará automáticamente al
-                      primer arranque válido.
+                      {health.message}
+                    </p>
+                    <p className="text-muted-foreground mt-1 font-mono text-[11px]">
+                      {health.target}
                     </p>
                   </div>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="shrink-0"
-                  onClick={() => refetchHealth()}
-                >
-                  <RefreshCw className="size-3.5" />
-                  Reintentar
-                </Button>
+                <div className="flex shrink-0 gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => refetchHealth()}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    Reintentar
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setDbDialogOpen(true)}
+                  >
+                    <ServerCog className="size-3.5" />
+                    Configurar servidor
+                  </Button>
+                </div>
               </div>
             </div>
           )}
 
           {health?.ok && (
             <div className="mx-auto max-w-6xl px-4 pt-4 lg:px-6">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
                 <Badge variant="success" className="gap-1">
                   <span className="relative flex size-1.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-60" />
-                    <span className="relative inline-flex size-1.5 rounded-full bg-success" />
+                    <span className="bg-success absolute inline-flex h-full w-full animate-ping rounded-full opacity-60" />
+                    <span className="bg-success relative inline-flex size-1.5 rounded-full" />
                   </span>
                   Firebird conectado
                 </Badge>
                 <Badge variant="secondary">
                   Schema v{health.schemaVersion}
                 </Badge>
-                <Badge variant="outline" className="font-mono max-w-72 truncate">
-                  {health.dbPath}
+                <Badge variant="outline" className="max-w-72 truncate font-mono">
+                  {health.target}
                 </Badge>
+                {health.latencyMs > 0 && (
+                  <span className="text-[11px]">{health.latencyMs} ms</span>
+                )}
               </div>
             </div>
           )}
@@ -228,8 +299,15 @@ export default function App() {
               {view === "surgeries" && <SurgeriesPage />}
               {view === "vaccines" && <VaccinesPage />}
               {view === "invoices" && <InvoicesPage />}
+              {view === "cash" && <CashPage />}
               {view === "reports" && <ReportsPage />}
               {view === "qc" && <QcPage />}
+              {view === "services" && <ServicesPage />}
+              {view === "reception" && <ReceptionPage />}
+              {view === "appointments" && <AppointmentCalendar />}
+              {view === "grooming" && <GroomingPage />}
+              {view === "stays" && <StaysPage />}
+              {view === "products" && <ProductsPage />}
               {view === "settings" && <SettingsPage />}
               {view === "users" && <UsersPage />}
               {view === "audit-log" && <AuditLogPage />}</Suspense>

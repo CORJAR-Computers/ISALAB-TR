@@ -6,6 +6,284 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **Dependencias Rust con avisos de RustSec**: `lettre` 0.11.26, `serde_json`
+  1.0.157 y `zbus` 5.19.1 en `Cargo.lock` cierran las 9 vulnerabilidades
+  nuevas que hacían fallar `cargo audit` en CI (`RUSTSEC-2026-0665` a
+  `RUSTSEC-2026-0669`, `RUSTSEC-2026-0649`/`0650`/`0659` y
+  `RUSTSEC-2026-0724`).
+
+### Fixed
+
+- **Nombre por defecto de CSV y copias de seguridad**: usaba la fecha UTC
+  (`toISOString`), así que después de las 19:00 en Colombia proponía el día
+  siguiente. Ahora usa `localDateISO()`.
+
+## [1.4.0] - 2026-12-04
+
+### 🎯 Release Summary
+
+La 1.4 convierte la copia de seguridad en una copia de verdad: `gbak` escribe
+un `.fbk` y la app lo restaura al momento en un temporal para comprobar el
+esquema y los conteos, una copia que no restaura se reporta como error y nunca
+se da por buena, y el panel muestra la última copia verificada y avisa a los
+dos días. El respaldo deja de depender del usuario: en modo remoto corre solo
+al arrancar y conserva las 14 últimas, el migrador exige una copia verificada
+antes de tocar una base con datos, y en CI la descarga de Firebird pasa a un
+único script con checksum compartido por los tres workflows.
+
+| Métrica | v1.3.0 | v1.4.0 |
+|--------|-------|-------|
+| Tests Rust (Firebird real) | 435 | 448 |
+| Tests frontend | 180 | 222 |
+| E2E Playwright | 41 | 58 |
+
+### Added
+
+- **Copias de seguridad reales y verificadas**: el botón de Ajustes ya no
+  exporta un JSON de configuración con extensión `.zip`. Crea un `.fbk` con
+  `gbak` y, en el mismo gesto, lo restaura en un archivo temporal y comprueba
+  esquema y conteos; una copia que no restaura se reporta como error con su
+  ruta. `gbak.exe` se empaqueta junto a `fbclient.dll`, el runner otorga
+  `USE_GBAK_UTILITY` al usuario de la aplicación (Firebird 5 lo exige) y el
+  estado del último backup se escribe en `OPS` (antes solo se leía).
+- **Aviso de copia vencida en el panel**: el panel de control muestra la
+  última copia verificada registrada en `OPS` y avisa cuando tiene más de dos
+  días o no hay ninguna. El botón «Copiar ahora» crea el `.fbk` sin pedir
+  carpeta (va a `<app_data>/backups`, junto a las automáticas) y lo verifica
+  por restauración igual que la copia de Ajustes.
+- **Copia automática diaria en modo remoto**: al arrancar, un hilo propio
+  comprueba si la última copia verificada del servidor (automática o hecha a
+  mano desde Ajustes) tiene más de 24 h; si toca, crea un `.fbk` en
+  `<app_data>/backups`, lo restaura para comprobarlo, lo registra en `OPS` y
+  retira las copias automáticas sobrantes (se conservan las 14 últimas). La
+  copia corre fuera del hilo de la UI, y un fallo queda solo en el log: nunca
+  impide abrir la aplicación.
+- **Copia previa obligatoria antes de migrar**: `isalab-migrate` crea y
+  verifica un `.fbk` antes de aplicar migraciones sobre una base existente. Si
+  `gbak` no está disponible o la copia no restaura, se detiene sin tocar el
+  esquema. `--backup-dir` cambia la carpeta (por defecto `./isalab-backups`) y
+  `--skip-backup` es la salida explícita para quien ya tenga una copia
+  verificada.
+
+### Fixed
+
+- **Una copia fallida ya no cuenta como reciente**: tanto la copia de «Copiar
+  ahora» como la automática escriben primero un `.fbk.part` y solo lo publican
+  como `.fbk` cuando la restauración de prueba pasa. Antes, un `gbak` que
+  terminaba pero no restauraba dejaba un `.fbk` con nombre válido que no se
+  registraba en `OPS` y retrasaba la copia automática hasta 24 h; ahora queda
+  como `.part` (para poder analizarlo), no lo ven la retención ni el aviso de
+  caducidad, el siguiente arranque retira los `isalab-*.fbk.part` que dejó una
+  copia interrumpida y la automática se reintenta en ese mismo arranque.
+- **La tarjeta del panel no confunde «sin datos» con «sin copia»**: si la
+  consulta del estado falla (servidor caído), muestra «Sin comprobar» con el
+  aviso de que no se pudo comprobar la última copia y no da la copia por
+  vencida ni por inexistente.
+- **Un saldo de un céntimo que no contaba como cobrado**: `invoice_balance`
+  comparaba `total - pagado <= 0.01` con `f64` y la resta binaria da
+  `0.0100000000002` cuando quedan justo 0,01 (124.161 de los 399.901 importes
+  posibles entre 1,00 y 4.000,00), así que una factura guardada como `PAGADA`
+  se devolvía como `ABONADA`. Esa frontera hacía fallar ~1 de cada 100
+  corridas del proptest `los_saldos_de_factura_y_caja_cuadran_con_sus_movimientos`
+  (48 casos). El estado, el saldo derivado y las consultas SQL de listado,
+  conteo por estado, cartera y reporte usan ahora la misma comparación en
+  céntimos enteros, y un test determinista cubre el residuo exacto de 0,01.
+- **Fin de cita pasado el último día del mes**: `ends_at` sumaba los días sin
+  mirar el mes, así que una cita de las 23:59 del 30 de noviembre terminaba en
+  `"2026-11-31 00:29:00"` y Firebird rechazaba el INSERT con `conversion error
+  from string`. Ahora rueda mes y año (con febrero bisiesto) y el test de la
+  ventana usa justo las 23:59.
+- **Contraste del texto secundario**: `--muted-foreground` pasa a
+  `oklch(0.47 0.04 260)` en el tema claro. Con 0.52 el login daba 4.17:1 sobre
+  la tarjeta y 3.88:1 sobre el fondo (el umbral es 4.5:1), y
+  `e2e/a11y.spec.ts` tumbaba el job E2E; a veces solo fallaba una de las dos
+  pasadas, rozando 4.48:1 mientras corría el fundido de entrada.
+- Los tests de Rust ya no dejan bases temporales en `%TEMP%`: la conexión de
+  cada prueba se cierra antes de borrar el `.fdb`. En Windows el archivo está
+  bloqueado mientras el motor lo tiene abierto, así que el borrado fallaba en
+  silencio y cada pasada dejaba ~436 ficheros. Además, la conexión de los
+  tests usa un plazo propio de 20 s con reintentos acotados ante errores
+  inmediatos: el timeout de 5 s de la app se agotaba bajo la carga de la
+  suite y hacía fallar uno o dos tests al azar.
+
+### Security
+
+- **La contraseña de Firebird ya no viaja en la línea de comandos de `gbak`**:
+  se pasa al proceso hijo con `ISC_USER`/`ISC_PASSWORD`, que `gbak` respeta
+  (comprobado contra Firebird 5 remoto y embedded, con clave correcta e
+  incorrecta). Antes `-password` quedaba visible en el administrador de tareas.
+  Crear y verificar copias corren además en un hilo bloqueante: la ventana
+  sigue respondiendo mientras `gbak` trabaja.
+- **Dependencias Rust**: `url` 2.5.9 (`RUSTSEC-2026-0592`, desbordamiento de
+  pila en `Url::origin()`) y `cookie` 0.18.3 (`RUSTSEC-2026-0594`, nonces
+  repetidos al bifurcar el proceso). `curve25519-dalek` 4.1.3 queda como
+  excepción documentada (`--ignore RUSTSEC-2026-0620`): llega por
+  `pdf_signer -> ed25519-dalek 2.x`, que exige la serie 4 y no admite el fix
+  (5.1.0); `pdf_signer` 0.3.3 es la última publicada y aún declara
+  `ed25519-dalek ^2`.
+
+- **La cadena criptográfica migrada a las APIs actuales**: `argon2` 0.6
+  ya no recibe el RNG por parámetro —`hash_password` genera el salt de 16
+  bytes con el CSPRNG del sistema— y `PasswordHash` se importa de
+  `argon2::password_hash::phc`, porque el alias de la raíz está deprecado y
+  con `-D warnings` rompe clippy. En el mismo movimiento suben `rand` 0.10
+  (`rand::rng()`), `chacha20poly1305` 0.11, `pbkdf2` 0.13, `sha2` 0.11 y
+  `p12-keystore` 0.4.1 (validación de certificados), y el árbol deja de tener
+  dos `rand_core` enfrentados entre `rand` y `argon2`.
+- **`webpki-root-certs` se queda en 1.0.12** (`RUSTSEC-2026-0383`): la
+  versión superior entra por `tauri-plugin-updater` y vuelve a dejar el árbol
+  con un aviso que no tiene fix compatible. `cargo audit` corre limpio con las
+  excepciones documentadas.
+- **Los plugins de Tauri suben a la vez en npm y en Cargo**: `tauri` 2.13.0,
+  `tauri-build` 2.8.0, `plugin-dialog` 2.9.0, `plugin-opener` 2.7.3,
+  `plugin-process` 2.4.0 y `@tauri-apps/api` 2.13.0, con rangos `~` en el
+  frontend. El CLI aborta con «Found version mismatched Tauri packages» si
+  las dos mitades no coinciden en major/minor, así que una actualización
+  parcial rompe el build del instalador.
+
+### Changed
+
+- Los tests de Rust ya no crean y migran una base de datos en cada prueba: un
+  molde migrado y limpio se construye una vez por proceso y cada test trabaja
+  sobre su propia copia. La suite completa pasa de ~11 min a ~1,6 min sin
+  perder aislamiento entre pruebas.
+- Los perfiles `dev`/`test` de Rust usan `debug = 1` en lugar de la
+  información de depuración completa: la compilación limpia baja de 948 s a
+  721 s (−24 %) y de 9,7 GB a 4,5 GB de artefactos. Los backtraces conservan
+  nombres y líneas; solo se pierden los locales por variable.
+
+### Internal
+
+- **Vigilancia del runner del smoke**: `runner-watchdog.yml` corre a diario en
+  un runner hospedado y abre o cierra una incidencia según el historial de
+  `smoke-real.yml` (fallo, job encolado más de 2 h o más de 8 días sin un
+  smoke correcto). Un runner apagado deja de pasar desapercibido, y el smoke
+  ya no se pisa consigo mismo si alguien lo lanza a mano.
+- **Dependabot cubre los crates de Rust**: nuevo ecosistema `cargo` en
+  `src-tauri` con menores y parches agrupados, y mensajes `chore(deps)` en
+  los tres ecosistemas. Las majors de Tauri quedan fuera porque van acopladas
+  a los paquetes del frontend.
+- **Firebird se descarga con un solo script y se verifica por SHA256**: los
+  jobs `backend` y `tauri-build` comparten `scripts/fetch-firebird.ps1` en vez
+  de dos copias del mismo bloque de PowerShell; la URL se deriva de
+  `FIREBIRD_VERSION` y el ZIP se contrasta contra `FIREBIRD_ZIP_SHA256` antes
+  de expandirse. `release.yml` (job Windows y fallback Linux, este último con
+  `scripts/fetch-firebird.sh` y `sha256sum`) y `smoke-real.yml` usan la misma
+  pareja versión/checksum del env del workflow, así que la URL ya no está
+  escrita literalmente en cuatro sitios. Los árboles `firebird5*` del
+  espacio de trabajo quedan en `.gitignore`, los dos scripts vacían el
+  destino salvo `README.md` y `firebird.conf.example` (que son del repo, así
+  que subir la versión no deja piezas viejas del motor en una máquina
+  local), y el paso de PATH deja de duplicar `FIREBIRD_DIR` en `GITHUB_ENV`
+  y de imprimir si existe el `fbclient.dll` sin podar.
+
+- **Dependabot no puede desalinear Tauri**: los crates `tauri`,
+  `tauri-build` y `tauri-plugin-*` quedan ignorados en `cargo`, igual que
+  los `@tauri-apps/*` en npm, porque la actualización va acoplada a las dos
+  mitades. Los grupos `vitest` (npm) y `crypto` (cargo) incluyen `major` y
+  se declaran antes que los genéricos, para que una cadena que comparte salto
+  de versión no llegue partida en varios PRs.
+- **El fallback del release instala el target MSVC en el toolchain fijado**:
+  `rust-toolchain.toml` fija 1.100.0, así que instalar «stable» con el target
+  dejaba la compilación cruzada sin él («Target x86_64-pc-windows-msvc is not
+  installed»); el canal se lee del propio archivo y se verifica antes de
+  compilar. La caché de Firebird se comprueba antes de podarla, y el bump de
+  versión del proceso de release usa `npm version` en vez de `sed` sobre el
+  lock.
+
+## [1.3.0] - 2026-11-21
+
+### 🎯 Release Summary
+
+La 1.3 no añade pantallas: cierra los huecos del arnés de pruebas para que las
+siguientes fases de dinero y seguridad no lleguen a la clínica sin red. La
+migración de una base con datos se prueba de verdad (v35 → actual), los PDFs
+legales se verifican por su contenido y no por su nombre, la suite comprueba
+también accesibilidad, datos a escala y el binario empaquetado con Firebird
+embedded. La cobertura pasa a tener umbral por módulo en dinero, sesión y las
+pantallas que ya tienen tests.
+
+| Métrica | v1.2.0 | v1.3.0 |
+|--------|-------|-------|
+| Tests Vitest | 153 | 180 |
+| E2E Playwright | 32 | 41 |
+| Tests Rust (Firebird real) | 431 | 435 |
+
+### Added
+
+- **Migración con datos sembrados** (`db/migrations.rs`): un test reproduce una
+  base en el esquema anterior (v35) con facturas en los tres estados, la migra
+  a head y verifica conteos, sumas, estados y tablas nuevas vacías; repetir el
+  runner no duplica ni mueve la versión.
+- **PDFs verificados por contenido** (`pdf_templates/financial_content_tests.rs`):
+  el recibo y el cierre de caja se generan con printpdf y se leen con `lopdf`;
+  el test exige número de factura, titular, importes formateados y la
+  diferencia de arqueo con su signo. Cubre nombres largos e importes de siete
+  cifras.
+- **Accesibilidad** (`e2e/a11y.spec.ts`): `@axe-core/playwright` sobre login,
+  panel, recepción, facturación, caja y el modal de factura, con allowlist
+  documentada; además comprueba foco atrapado, Escape y recorrido con teclado
+  del formulario de apertura de caja.
+- **Datos a escala** (`e2e/scale.spec.ts`): Facturación con 2.000 facturas
+  dentro de un presupuesto de pintado y con un tope de comandos IPC, para
+  detectar un N+1 antes de que lo sufra el mostrador.
+- **Smoke del binario real** (`src/bin/isalab-smoke.rs` y
+  `.github/workflows/smoke-real.yml`): crea una base, migra a head, verifica
+  catálogo, usuario ADMIN y una escritura real; el workflow instala el NSIS en
+  silencio y comprueba que la app sigue viva tras 15 s. Manual o semanal en el
+  runner self-hosted.
+- **Tests de componente de Facturación, Caja y Login**: totales que excluyen
+  anuladas, apertura/cierre de caja, historial con faltante, validación del
+  login y envío del usuario sin espacios.
+
+### Changed
+
+- **Gate de cobertura por módulo** (`vitest.config.ts`): `money.ts` y los
+  helpers de `src/lib` mantienen 95/85/95/70; las tres pantallas nuevas entran
+  con el suelo medido hoy (75/75/60/60 en Caja, 65/65/45/65 en Facturación y
+  80/80/60/55 en Login). Bajar un umbral exige un cambio explícito.
+
+### Security
+
+- **Dependencias Rust al día con RustSec**: se cierran los 19 advisories que
+  tenían parche disponible. `lettre` 0.11.24 (6 avisos de SMTP),
+  `zip` 9.8.1 (6 de extracción de archivos), `rustls` 0.23.46,
+  `rustls-webpki` 0.103.17, `webpki-root-certs` 1.0.12 y `pdf_signer` 0.3.3.
+  Unificar `zip` en 9 obliga a `tauri-plugin-updater` 2.14.1, que a su vez
+  sube el stack de Tauri (`wry` 0.57, `webview2-com` 0.39).
+  `crypto-bigint` 0.5.5 queda como única excepción documentada
+  (`--ignore RUSTSEC-2026-0387`): llega por `pdf_signer → elliptic-curve`
+  0.13, que exige la serie 0.5 y no admite el fix (0.7.6).
+
+### Fixed
+
+- **Test del panel dependiente de la hora**: `test_get_stats_clinic_metrics`
+  anclaba la visita en atención a `CURRENT_TIMESTAMP - 30 MINUTE`; si el suite
+  llegaba a ese test en los primeros 30 minutos del día (el runner corre en
+  UTC) la visita caía en la fecha anterior y `visits_today` bajaba a 1,
+  tumbando el job `Backend (Rust)`. Ahora usa horas fijas del día actual
+  (08:00 → 08:30) y el resultado ya no depende de la hora de ejecución.
+
+## [1.2.0] - 2026-11-20
+
+### 🎯 Release Summary
+
+La 1.2 cierra la clínica completa dentro de ISALAB: agenda, recepción con cola
+de espera, historia clínica, peluquería, estancias, inventario con lotes y
+vencimientos, catálogo de servicios y cobro con caja —abonos, pagos mixtos,
+cierre con arqueo y anulación con reverso auditado—. La base puede vivir en un
+servidor Firebird 5 además de embebida, los adjuntos viajan dentro de la base y
+la app ya puede diagnosticarse sola: log rotativo en disco y «Exportar
+diagnóstico» en ZIP con versión, esquema y estado de Firebird para soporte.
+
+| Métrica | v1.1.0 | v1.2.0 |
+|--------|-------|-------|
+| Tests Rust (Firebird real) | 304 | 431 |
+| Tests frontend | 125 | 153 |
+| E2E Playwright | 17 | 32 |
+
 ### Added
 
 - **`npm run verify-updater`**: verificación de extremo a extremo del
@@ -20,6 +298,59 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`docs/release-process.md`**: checklist completo del proceso de release:
   bump en los 6 sitios, CHANGELOG y popup, tag, draft y auditoría del feed,
   publicación y verificación en caliente con `verify-updater`.
+- **Clínica integral**: agenda generalizada (profesional, duración de la cita
+  y control de solapamientos), recepción con cola de espera priorizada,
+  detalle de visita y cobro en el mismo flujo, peluquería con tablero diario,
+  estancias hospitalarias, catálogo de servicios con facturación derivada y
+  capacidades por rol aplicadas en la UI y en el backend.
+- **Cobros y caja**: abonos y pagos mixtos repartidos entre varias facturas,
+  caja con apertura, cierre y arqueo por denominaciones, gastos, retiros y
+  ajustes, anulación de pagos con devolución del efectivo y auditoría, y
+  reporte de facturación que separa lo emitido de lo cobrado.
+- **Inventario de productos**: lotes, fechas de vencimiento y trazabilidad
+  del consumo en vacunas y tratamientos.
+- **Marca de la clínica**: frase configurable en el login, la barra lateral y
+  «Acerca de».
+- **Firebird 5 en servidor**: conexión TCP con la configuración guardada en el
+  equipo (contraseña cifrada con DPAPI), eventos de servidor y migraciones
+  ejecutables desde un runner de administración además del arranque normal.
+- **Adjuntos como BLOB** dentro de la base, en lugar de archivos sueltos que se
+  perdían al mover el equipo.
+- **Diagnóstico**: log rotativo en `<app_data>/logs` (2 MB × 5 copias) escrito
+  por el backend y alimentado también por la UI (`onerror`,
+  `unhandledrejection` y errores de `QueryCache`/`MutationCache`), y
+  «Exportar diagnóstico» en Acerca de, que genera un ZIP con `diagnostico.txt`
+  (versión, esquema actual y esperado, estado real de Firebird y conexión) y
+  los logs, listo para adjuntar a soporte.
+
+### Changed
+
+- Las fechas y los códigos consecutivos se derivan del día local del equipo,
+  no de UTC: la agenda, la cola de recepción y la caducidad de vacunas ya no
+  apuntan al día siguiente después de las 19:00.
+- Las consultas fallidas muestran un estado de error compartido con motivo y
+  botón de reintentar en las doce páginas que antes se quedaban en el
+  esqueleto de carga o decían «sin datos».
+
+### Fixed
+
+- Anular un pago de un céntimo en efectivo no registraba la devolución y la
+  caja quedaba descuadrada (detectado por los property tests de caja).
+- Un fallo al restaurar la sesión, en los eventos Firebird o en una consulta
+  ya no se silencia: se muestra el motivo y queda en el log.
+- Las ediciones de la configuración se conservan al recargar, y la versión del
+  menú coincide con la de «Acerca de».
+- El mock de los E2E devolvía campos mal nombrados en cinco comandos; ahora
+  cada respuesta se valida contra `bindings.ts` y los tipos de Rust.
+
+### Internal
+
+- Property tests de caja, abonos y anulación con proptest (48 casos por
+  corrida) sobre una base Firebird real.
+- Inyección de fallos en el mock IPC para probar la UI con la base caída, y
+  esquema por comando (mock ↔ `bindings.ts` ↔ Rust) verificado en CI.
+- CI fija `TZ=America/Bogota` y lintá los specs E2E junto con su cobertura del
+  mock.
 
 ## [1.1.0] - 2026-09-10
 

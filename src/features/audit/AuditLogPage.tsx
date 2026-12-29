@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { QueryErrorState } from "@/components/query-error-state";
 import {
   Select,
   SelectContent,
@@ -29,6 +30,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { localDateISO } from "@/lib/utils";
 import { useAuditLog } from "@/hooks/use-queries";
 import { useSessionStore } from "@/stores/session-store";
 
@@ -46,6 +48,8 @@ const ACTION_STYLES: Record<
   LOGO_IMPORTED: { variant: "outline", label: "Logo importado" },
   SAMPLE_STATUS_CHANGE: { variant: "secondary", label: "Estado muestra" },
   INVOICE_STATUS_CHANGE: { variant: "secondary", label: "Estado factura" },
+  PAYMENT_REGISTERED: { variant: "default", label: "Pago registrado" },
+  PAYMENT_VOIDED: { variant: "destructive", label: "Pago anulado" },
   CONSULTATION_STATUS_CHANGE: { variant: "secondary", label: "Estado consulta" },
   SURGERY_STATUS_CHANGE: { variant: "secondary", label: "Estado cirugía" },
 };
@@ -85,7 +89,7 @@ export function AuditLogPage() {
 
   const hasActiveFilters = filterUsername || filterAction || filterDateFrom || filterDateTo;
 
-  const { data: entries, isLoading } = useAuditLog(
+  const { data: entries, isLoading, isError, error, refetch } = useAuditLog(
     page,
     PAGE_SIZE,
     filterParams.username,
@@ -125,7 +129,7 @@ export function AuditLogPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `auditoria-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `auditoria-${localDateISO()}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -272,7 +276,13 @@ export function AuditLogPage() {
         </div>
       )}
 
-      {isLoading && !entries ? (
+      {isError ? (
+        <QueryErrorState
+          what="el registro de auditoría"
+          error={error}
+          onRetry={() => void refetch()}
+        />
+      ) : isLoading && !entries ? (
         <Skeleton className="h-60 w-full" />
       ) : (
         <div className="rounded-lg border">

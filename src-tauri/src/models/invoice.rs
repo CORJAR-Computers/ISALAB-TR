@@ -48,10 +48,16 @@ pub struct InvoiceListItem {
     pub patient_name: Option<String>,
     pub issue_date: String,
     pub total: f64,
-    /// EMITIDA | PAGADA | ANULADA
+    /// EMITIDA | PAGADA | ANULADA (estado histórico)
     pub status: String,
     pub payment_method: Option<String>,
     pub item_count: i32,
+    /// Suma de abonos aplicados.
+    pub paid_amount: f64,
+    /// TOTAL - pagado (nunca negativo).
+    pub balance: f64,
+    /// PENDIENTE | ABONADA | PAGADA | ANULADA
+    pub payment_status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -60,6 +66,9 @@ pub struct CreateInvoiceItemInput {
     pub description: String,
     pub quantity: i32,
     pub unit_price: f64,
+    /// Servicio del catálogo del que proviene la línea (opcional; las líneas
+    /// manuales no lo traen). Solo rastreo: el precio de la línea es una copia.
+    pub service_id: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

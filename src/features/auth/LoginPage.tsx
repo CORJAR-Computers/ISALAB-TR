@@ -10,6 +10,7 @@ import {
   HeartPulse,
   KeyRound,
   Loader2,
+  ServerCog,
   ShieldCheck,
   Stethoscope,
   User,
@@ -24,9 +25,13 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import { useLogin } from "@/hooks/use-queries";
+import { useClinicBranding, useLogin } from "@/hooks/use-queries";
 import { getErrorMessage } from "@/lib/api";
+import { DbConnectionDialog } from "@/features/db/DbConnectionDialog";
 import logoSidebar from "@/assets/logo_sidebar.png";
+
+/** Texto de marca configurable (clinic.tagline) con respaldo. */
+const TAGLINE_FALLBACK = "Clínica Veterinaria";
 
 const loginSchema = z.object({
   username: z.string().min(1, "El usuario es requerido"),
@@ -43,7 +48,10 @@ const FEATURES = [
 
 export function LoginPage() {
   const login = useLogin();
+  const { data: branding } = useClinicBranding();
+  const tagline = branding?.tagline || TAGLINE_FALLBACK;
   const [showPassword, setShowPassword] = useState(false);
+  const [dbDialogOpen, setDbDialogOpen] = useState(false);
 
   const form = useForm<LoginValues>({
     resolver: zodResolver(loginSchema),
@@ -92,9 +100,7 @@ export function LoginPage() {
             </div>
             <div>
               <p className="text-xl font-bold tracking-wide">ISALAB</p>
-              <p className="text-white/70 text-xs">
-                Laboratorio Veterinario
-              </p>
+              <p className="text-white/70 text-xs">{tagline}</p>
             </div>
           </div>
         </div>
@@ -108,8 +114,8 @@ export function LoginPage() {
             </h2>
             <p className="mt-4 max-w-md text-sm leading-relaxed text-white/75">
               Pacientes, consultas, laboratorio, vacunación, cirugías y
-              facturación con datos 100 % locales: seguros y siempre
-              disponibles.
+              facturación con los datos centralizados en el servidor de la
+              clínica.
             </p>
           </div>
 
@@ -130,7 +136,7 @@ export function LoginPage() {
 
         <div className="text-white/50 relative flex items-center gap-2 text-xs">
           <ShieldCheck className="size-3.5" />
-          Firebird 5 Embedded · Tauri v2 · datos locales
+          Firebird 5 Server · Tauri v2 · red local
         </div>
       </div>
 
@@ -141,7 +147,7 @@ export function LoginPage() {
             <div className="bg-card flex size-16 items-center justify-center rounded-2xl border p-2 shadow-md">
               <img
                 src={logoSidebar}
-                alt="ISALAB · Laboratorio Veterinario"
+                alt={`ISALAB · ${tagline}`}
                 className="h-auto max-h-full w-full object-contain"
                 draggable={false}
               />
@@ -149,7 +155,7 @@ export function LoginPage() {
             <div>
               <h1 className="text-xl font-bold tracking-wide">ISALAB</h1>
               <p className="text-muted-foreground text-sm">
-                Laboratorio Veterinario · Inicia sesión
+                {tagline} · Inicia sesión
               </p>
             </div>
           </div>
@@ -250,12 +256,26 @@ export function LoginPage() {
             </form>
           </Form>
 
-          <p className="text-muted-foreground mt-6 flex items-center justify-center gap-1.5 text-center text-xs">
-            <ShieldCheck className="size-3.5" />
-            Tus datos nunca salen de este equipo
-          </p>
+          <div className="text-muted-foreground mt-6 flex flex-col items-center gap-2 text-center text-xs">
+            <p className="flex items-center gap-1.5">
+              <ShieldCheck className="size-3.5" />
+              Los datos se guardan en el servidor de la clínica
+            </p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground h-7 text-xs"
+              onClick={() => setDbDialogOpen(true)}
+            >
+              <ServerCog className="size-3.5" />
+              Configurar servidor
+            </Button>
+          </div>
         </div>
       </div>
+
+      <DbConnectionDialog open={dbDialogOpen} onOpenChange={setDbDialogOpen} />
     </div>
   );
 }

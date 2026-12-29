@@ -59,12 +59,31 @@ fn fmt_date(secs: u64) -> String {
 pub fn validate_pkcs12(p12_path: &Path, password: &str) -> Result<ValidationReport, AppError> {
     let data = std::fs::read(p12_path)
         .map_err(|e| AppError::Validation(format!("No se pudo leer el archivo PKCS#12: {e}")))?;
+    validate_pkcs12_from_bytes(&data, password)
+}
 
+/// Valida un contenedor PKCS#12 desde bytes en memoria (útil cuando el
+/// certificado se almacena como BLOB en Firebird y no hay ruta de archivo).
+pub fn validate_pkcs12_bytes(
+    pkcs12_bytes: &[u8],
+    password: &str,
+) -> Result<ValidationReport, AppError> {
+    validate_pkcs12_from_bytes(pkcs12_bytes, password)
+}
+
+/// Lógica compartida de validación PKCS#12 a partir de los bytes del contenedor.
+fn validate_pkcs12_from_bytes(data: &[u8], password: &str) -> Result<ValidationReport, AppError> {
     // El parseo descifra el contenedor: si la contraseña es incorrecta,
     // `from_pkcs12` falla. Es la validación real del certificado.
-    let ks = p12_keystore::KeyStore::from_pkcs12(&data, password).map_err(|e| {
-        AppError::Validation(format!("PKCS#12 inválido o contraseña incorrecta: {e}"))
-    })?;
+    // `Strict` descarta claves sin certificado y certificados sueltos (los de
+    // un truststore): aquí se valida una clave de firma con su cadena, y lo que
+    // no forme parte de esa cadena no aporta metadatos.
+    let ks = p12_keystore::KeyStore::from_pkcs12(
+        data,
+        password,
+        p12_keystore::Pkcs12ImportPolicy::Strict,
+    )
+    .map_err(|e| AppError::Validation(format!("PKCS#12 inválido o contraseña incorrecta: {e}")))?;
 
     let (_, chain) = ks.private_key_chain().ok_or_else(|| {
         AppError::Validation(
@@ -72,7 +91,7 @@ pub fn validate_pkcs12(p12_path: &Path, password: &str) -> Result<ValidationRepo
         )
     })?;
 
-    let leaf = chain.chain().first().ok_or_else(|| {
+    let leaf = chain.certs().first().ok_or_else(|| {
         AppError::Validation("El archivo PKCS#12 no contiene certificados".into())
     })?;
 
@@ -81,9 +100,11 @@ pub fn validate_pkcs12(p12_path: &Path, password: &str) -> Result<ValidationRepo
         AppError::Validation(format!("No se pudo interpretar el certificado X.509: {e}"))
     })?;
 
-    let tbs = &cert.tbs_certificate;
-    let not_before = tbs.validity.not_before.to_unix_duration().as_secs();
-    let not_after = tbs.validity.not_after.to_unix_duration().as_secs();
+    // Desde x509-cert 0.3 el TBS solo se lee por sus accessors (los campos de
+    // `CertificateInner` son privados).
+    let tbs = cert.tbs_certificate();
+    let not_before = tbs.validity().not_before.to_unix_duration().as_secs();
+    let not_after = tbs.validity().not_after.to_unix_duration().as_secs();
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -91,7 +112,7 @@ pub fn validate_pkcs12(p12_path: &Path, password: &str) -> Result<ValidationRepo
         .unwrap_or(0);
 
     let serial = tbs
-        .serial_number
+        .serial_number()
         .as_bytes()
         .iter()
         .map(|b| format!("{b:02X}"))

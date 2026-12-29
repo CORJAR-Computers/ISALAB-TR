@@ -1,5 +1,8 @@
-import { test, expect, type Page } from "@playwright/test";
-import { fileURLToPath } from "node:url";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
+import { installIpcMock } from "./mock";
+import { entityCode } from "./dates";
+import { gotoView as gotoViewItem } from "./navigation";
 
 /**
  * Test de viewport: portátiles de 14".
@@ -22,9 +25,7 @@ const W_MD = 911; // 1366 / 1.5
 const H_MD = 576; // 768 / 1.5 - barra de tareas
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript({
-    path: fileURLToPath(new URL("./ipc-mock.script.js", import.meta.url)),
-  });
+  await installIpcMock(page);
 });
 
 async function login(page: Page, width: number, height: number) {
@@ -39,12 +40,12 @@ async function login(page: Page, width: number, height: number) {
   ).toBeVisible();
 }
 
-/** Ir a una vista evitando la colisión sidebar/TopBar ("Configuración"). */
+/**
+ * Ir a una vista expandiendo su sección del sidebar cuando está colapsada.
+ * El sidebar arranca con todas las secciones cerradas.
+ */
 async function gotoView(page: Page, nav: string) {
-  await page
-    .locator("aside")
-    .getByRole("button", { name: nav, exact: true })
-    .click();
+  await gotoViewItem(page, nav);
 }
 
 /** La página no debe desbordar el documento horizontalmente. */
@@ -154,7 +155,7 @@ test.describe(`viewport 1093x614 (14" a 125 %)`, () => {
 
     await expect(
       page.getByRole("dialog").getByRole("heading", {
-        name: /Muestra M-2026-0001 registrada/,
+        name: new RegExp(`Muestra ${entityCode("M", 1)} registrada`),
       }),
     ).toBeVisible();
   });

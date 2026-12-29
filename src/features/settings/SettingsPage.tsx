@@ -1,12 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Building2, CreditCard, FileKey2, ImageUp, Loader2, PenLine, Save, X, Bot, DatabaseBackup, Wifi, ShieldAlert, Mail } from "lucide-react";
-import { invoke } from "@tauri-apps/api/core";
 import { usePermissions } from "@/hooks/use-permissions";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,6 +24,7 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -34,10 +33,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { QueryErrorState } from "@/components/query-error-state";
 import { Separator } from "@/components/ui/separator";
 import {
   useClinicSettings,
+  useDeleteClinicLogo,
+  useDeletePkcs12,
   useImportClinicLogo,
+  useImportPkcs12,
   useSaveClinicSettings,
   useSecondaryLogos,
   useImportSecondaryLogo,
@@ -46,7 +49,8 @@ import {
 } from "@/hooks/use-queries";
 import { AnalyzerManagementCard } from "@/features/settings/AnalyzerManagementCard";
 import { api, getErrorMessage } from "@/lib/api";
-import type { ClinicSettings } from "@/bindings";
+import { localDateISO } from "@/lib/utils";
+import type { BackupStatus, BackupSupport, ClinicSettings } from "@/bindings";
 import { Trash2 } from "lucide-react";
 
 const schema = z.object({
@@ -55,15 +59,16 @@ const schema = z.object({
   address: z.string().optional(),
   phone: z.string().optional(),
   city: z.string().optional(),
-  logoPath: z.string().optional(),
   taxRate: z.coerce.number().min(0).max(100, "IVA entre 0 y 100"),
   currency: z.string().min(1, "Moneda obligatoria"),
   signatureMode: z.enum(["GRAPHIC", "DIGITAL"]),
   vetName: z.string().optional(),
   vetLicense: z.string().optional(),
   groqApiKey: z.string().optional(),
-  pkcs12Path: z.string().optional(),
   pkcs12Password: z.string().optional(),
+  tagline: z.string().optional(),
+  groomingDuration: z.string().optional(),
+  receptionTicketPrefix: z.string().optional(),
   smtpHost: z.string().optional(),
   smtpPort: z.coerce.number().int().min(1).max(65535).optional(),
   smtpTls: z.enum(["NONE", "STARTTLS", "TLS"]),
@@ -78,19 +83,37 @@ const toNullable = (v: unknown) =>
   typeof v === "string" && v.trim() !== "" ? v.trim() : null;
 
 export function SettingsPage() {
-  const { data: settings, isLoading } = useClinicSettings();
+  const { data: settings, isLoading, isError, error, refetch } =
+    useClinicSettings();
   const save = useSaveClinicSettings();
   const importLogo = useImportClinicLogo();
+  const deleteLogo = useDeleteClinicLogo();
+  const importPkcs12 = useImportPkcs12();
+  const deletePkcs12 = useDeletePkcs12();
   const { data: secondaryLogos } = useSecondaryLogos();
   const importSecondaryLogo = useImportSecondaryLogo();
   const deleteSecondaryLogo = useDeleteSecondaryLogo();
   const { isAdmin } = usePermissions();
 
   const [backingUp, setBackingUp] = useState(false);
+  const [verifyingBackup, setVerifyingBackup] = useState(false);
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [backupSupport, setBackupSupport] = useState<BackupSupport | null>(null);
   const [testingGroq, setTestingGroq] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
-  const [importingPkcs12, setImportingPkcs12] = useState(false);
+  const [logoContentUrl, setLogoContentUrl] = useState<string | null>(null);
+  const [secondaryLogoContentUrls, setSecondaryLogoContentUrls] = useState<
+    Record<number, string>
+  >({});
+  const loadedLogoIds = useRef<Set<number>>(new Set());
   const testSmtpMutation = useTestSmtpConnection();
+
+  // Estado real de las copias: si gbak está disponible y cuándo se hizo la
+  // última copia verificada (claves de OPS que antes nadie escribía).
+  useEffect(() => {
+    void api.getBackupSupport().then(setBackupSupport).catch(() => {});
+    void api.getServerBackupStatus().then(setBackupStatus).catch(() => {});
+  }, []);
 
   const form = useForm<z.input<typeof schema>, unknown, z.output<typeof schema>>({
     resolver: zodResolver(schema),
@@ -100,14 +123,12 @@ export function SettingsPage() {
       address: "",
       phone: "",
       city: "",
-      logoPath: "",
       taxRate: 19,
       currency: "COP",
       signatureMode: "GRAPHIC",
       vetName: "",
       vetLicense: "",
       groqApiKey: "",
-      pkcs12Path: "",
       pkcs12Password: "",
       smtpHost: "",
       smtpPort: undefined,
@@ -115,10 +136,15 @@ export function SettingsPage() {
       smtpUsername: "",
       smtpPassword: "",
       smtpFrom: "",
+      tagline: "",
+      groomingDuration: "",
+      receptionTicketPrefix: "",
     },
   });
 
-  // Carga los valores guardados cuando llegan del backend.
+  // Carga los valores guardados cuando llegan del backend. `keepDirtyValues`
+  // evita que un refetch (p. ej. la invalidación tras importar el logo o el
+  // certificado) borre ediciones sin guardar, como la contraseña PKCS#12.
   useEffect(() => {
     if (settings) {
       form.reset({
@@ -127,7 +153,6 @@ export function SettingsPage() {
         address: settings.address ?? "",
         phone: settings.phone ?? "",
         city: settings.city ?? "",
-        logoPath: settings.logoPath ?? "",
         taxRate: settings.taxRate ?? 19,
         currency: settings.currency,
         signatureMode:
@@ -135,7 +160,6 @@ export function SettingsPage() {
         vetName: settings.vetName ?? "",
         vetLicense: settings.vetLicense ?? "",
         groqApiKey: settings.groqApiKey ?? "",
-        pkcs12Path: settings.pkcs12Path ?? "",
         pkcs12Password: "",
         smtpHost: settings.smtpHost ?? "",
         smtpPort: settings.smtpPort ?? undefined,
@@ -143,7 +167,13 @@ export function SettingsPage() {
         smtpUsername: settings.smtpUsername ?? "",
         smtpPassword: settings.smtpPassword ?? "",
         smtpFrom: settings.smtpFrom ?? "",
-      });
+        tagline: settings.tagline ?? "",
+        groomingDuration:
+          settings.groomingDefaultDuration != null
+            ? String(settings.groomingDefaultDuration)
+            : "",
+        receptionTicketPrefix: settings.receptionTicketPrefix ?? "",
+      }, { keepDirtyValues: true });
     }
   }, [settings, form]);
 
@@ -159,10 +189,9 @@ export function SettingsPage() {
         ],
       });
       if (!selected || Array.isArray(selected)) return;
-      const stored = await importLogo.mutateAsync(selected);
-      form.setValue("logoPath", stored, { shouldDirty: true });
+      await importLogo.mutateAsync(selected);
       toast.success("Logo seleccionado", {
-        description: "Guarda la configuración para aplicarlo a los reportes.",
+        description: "El logo se almacena en la base de datos y estará disponible en todos los PCs.",
       });
     } catch (e) {
       toast.error("No se pudo cargar el logo", {
@@ -171,8 +200,18 @@ export function SettingsPage() {
     }
   };
 
-  const clearLogo = () => {
-    form.setValue("logoPath", "", { shouldDirty: true });
+  const clearLogo = async () => {
+    if (!window.confirm("¿Seguro que deseas eliminar el logo de la clínica?")) return;
+    try {
+      await deleteLogo.mutateAsync();
+      toast.success("Logo eliminado", {
+        description: "Los reportes volverán a usar el logo de ISALAB.",
+      });
+    } catch (e) {
+      toast.error("No se pudo eliminar el logo", {
+        description: getErrorMessage(e),
+      });
+    }
   };
 
   const pickSecondaryLogo = async () => {
@@ -209,7 +248,46 @@ export function SettingsPage() {
     }
   };
 
-  const logoPreview = form.watch("logoPath");
+  /** Precarga el contenido del logo principal como data URL para la vista previa. */
+  useEffect(() => {
+    if (!settings) return;
+    (async () => {
+      const bytes = await api.getClinicLogoContent();
+      if (bytes) {
+        const base64 = btoa(String.fromCharCode(...bytes));
+        setLogoContentUrl(`data:image/png;base64,${base64}`);
+      } else {
+        setLogoContentUrl(null);
+      }
+    })();
+  }, [settings]);
+
+  /** Precarga el contenido de los logos secundarios como data URL. */
+  useEffect(() => {
+    if (!secondaryLogos) return;
+    const pending: Promise<void>[] = [];
+    for (const logo of secondaryLogos) {
+      if (loadedLogoIds.current.has(logo.id)) continue;
+      loadedLogoIds.current.add(logo.id);
+      pending.push(
+        (async () => {
+          try {
+            const bytes = await api.getSecondaryLogoContent(logo.id);
+            if (bytes) {
+              const base64 = btoa(String.fromCharCode(...bytes));
+              setSecondaryLogoContentUrls((prev) => ({
+                ...prev,
+                [logo.id]: `data:image/png;base64,${base64}`,
+              }));
+            }
+          } catch {
+            // Ignorar errores individuales.
+          }
+        })(),
+      );
+    }
+    void Promise.all(pending);
+  }, [secondaryLogos]);
 
   const onSubmit = async (values: Values) => {
     const input: ClinicSettings = {
@@ -218,14 +296,14 @@ export function SettingsPage() {
       address: toNullable(values.address),
       phone: toNullable(values.phone),
       city: toNullable(values.city),
-      logoPath: toNullable(values.logoPath),
       taxRate: values.taxRate,
       currency: values.currency.trim(),
       signatureMode: values.signatureMode,
+      logo: settings?.logo ?? null,
+      certificate: settings?.certificate ?? null,
       vetName: values.vetName?.trim() ?? "",
       vetLicense: toNullable(values.vetLicense),
       groqApiKey: toNullable(values.groqApiKey),
-      pkcs12Path: toNullable(values.pkcs12Path),
       // La contraseña solo viaja al backend para validarla y guardarla en
       // memoria; nunca se persiste. Se limpia tras guardar.
       pkcs12Password: toNullable(values.pkcs12Password),
@@ -240,6 +318,14 @@ export function SettingsPage() {
           ? values.smtpPassword.trim()
           : null,
       smtpFrom: toNullable(values.smtpFrom),
+      tagline: toNullable(values.tagline),
+      groomingDefaultDuration: (() => {
+        const raw = values.groomingDuration?.trim();
+        if (!raw) return null;
+        const n = Number(raw);
+        return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+      })(),
+      receptionTicketPrefix: toNullable(values.receptionTicketPrefix),
     };
     try {
       await save.mutateAsync(input);
@@ -267,31 +353,40 @@ export function SettingsPage() {
       });
       if (!selected || Array.isArray(selected)) return;
 
-      setImportingPkcs12(true);
       const password = form.getValues("pkcs12Password") ?? "";
       if (!password) {
         toast.error("Falta la contraseña del certificado", {
           description: "Ingresa la contraseña del .p12 antes de importarlo.",
         });
-        setImportingPkcs12(false);
         return;
       }
-      const stored = await api.importPkcs12(selected, password);
-      form.setValue("pkcs12Path", stored, { shouldDirty: true });
+      const stored = await importPkcs12.mutateAsync({
+        sourcePath: selected,
+        password,
+      });
       toast.success("Certificado importado", {
-        description: "Guarda la configuración para aplicar la firma digital.",
+        description: `Almacenado como "${stored.fileName ?? stored.kind}". Guarda la configuración para aplicar la firma digital.`,
       });
     } catch (e) {
       toast.error("No se pudo importar el certificado", {
         description: getErrorMessage(e),
       });
-    } finally {
-      setImportingPkcs12(false);
     }
   };
 
-  const clearPkcs12 = () => {
-    form.setValue("pkcs12Path", "", { shouldDirty: true });
+  const clearPkcs12 = async () => {
+    if (!window.confirm("¿Seguro que deseas eliminar el certificado digital?")) return;
+    try {
+      await deletePkcs12.mutateAsync();
+      form.setValue("pkcs12Password", "");
+      toast.success("Certificado eliminado", {
+        description: "Los reportes volverán a usar el modo de firma configurado.",
+      });
+    } catch (e) {
+      toast.error("No se pudo eliminar el certificado", {
+        description: getErrorMessage(e),
+      });
+    }
   };
 
   const testGroq = async () => {
@@ -331,25 +426,67 @@ export function SettingsPage() {
   const createBackup = async () => {
     try {
       const selected = await saveDialog({
-        title: "Crear copia de seguridad",
-        filters: [{ name: "Archivos ZIP", extensions: ["zip"] }],
-        defaultPath: `ISALAB_Backup_${new Date().toISOString().split("T")[0]}.zip`,
+        title: "Crear copia de seguridad de la base de datos",
+        filters: [{ name: "Copia de Firebird", extensions: ["fbk"] }],
+        defaultPath: `ISALAB_${localDateISO()}.fbk`,
       });
       if (!selected) return;
 
       setBackingUp(true);
-      const destPath = await invoke<string>("create_local_backup", { destPath: selected });
-      toast.success("Copia de seguridad creada con éxito", {
-        description: `Guardado en: ${destPath}`,
+      const result = await api.createDatabaseBackup(selected);
+      toast.success("Copia creada y restauración verificada", {
+        description: `${result.path} · ${Math.max(1, Math.round(result.sizeBytes / 1024))} KB · esquema v${result.schemaVersion}`,
+        duration: 8000,
       });
+      setBackupStatus(
+        await api.getServerBackupStatus().catch(() => null),
+      );
     } catch (e) {
-      toast.error("Error al crear copia de seguridad", {
+      toast.error("Error al crear la copia de seguridad", {
         description: getErrorMessage(e),
+        duration: 10000,
       });
     } finally {
       setBackingUp(false);
     }
   };
+
+  /** Restaura una copia en un archivo temporal: la única prueba de que sirve. */
+  const verifyBackup = async () => {
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: "Verificar copia de seguridad",
+        filters: [{ name: "Copia de Firebird", extensions: ["fbk"] }],
+      });
+      if (!selected || Array.isArray(selected)) return;
+
+      setVerifyingBackup(true);
+      const result = await api.verifyDatabaseBackup(selected);
+      toast.success("La copia restaura correctamente", {
+        description: `Esquema v${result.schemaVersion} · ${result.patients} pacientes · ${result.invoices} facturas · ${result.payments} recibos`,
+        duration: 8000,
+      });
+    } catch (e) {
+      toast.error("La copia no se pudo restaurar", {
+        description: getErrorMessage(e),
+        duration: 10000,
+      });
+    } finally {
+      setVerifyingBackup(false);
+    }
+  };
+
+  if (isError) {
+    return (
+      <QueryErrorState
+        what="la configuración de la clínica"
+        error={error}
+        onRetry={() => void refetch()}
+      />
+    );
+  }
 
   if (isLoading && !settings) {
     return (
@@ -465,13 +602,67 @@ export function SettingsPage() {
                   </FormItem>
                 )}
               />
+              <FormField
+                control={form.control}
+                name="tagline"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Texto de marca</FormLabel>
+                    <FormControl>
+                      <Input placeholder="Clínica Veterinaria" {...field} />
+                    </FormControl>
+                    <FormDescription>
+                      Aparece en el login, la barra lateral y «Acerca de».
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="groomingDuration"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Duración por defecto de estética (min)</FormLabel>
+                    <FormControl>
+                      <Input
+                        type="number"
+                        min={5}
+                        placeholder="60"
+                        {...field}
+                        onChange={(e) => field.onChange(e.target.value)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      Se usa cuando el servicio del catálogo no define duración.
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="receptionTicketPrefix"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Prefijo del ticket de recepción</FormLabel>
+                    <FormControl>
+                      <Input placeholder="T" {...field} />
+                    </FormControl>
+                    <FormDescription>
+                      Opcional: prefijo impreso en el turno de recepción.
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
               <div className="sm:col-span-2">
                 <FormLabel>Logo de la clínica</FormLabel>
                 <div className="mt-2 flex flex-wrap items-center gap-4">
                   <div className="bg-muted/40 flex h-20 w-36 shrink-0 items-center justify-center overflow-hidden rounded-lg border">
-                    {logoPreview ? (
+                    {logoContentUrl ? (
                       <img
-                        src={convertFileSrc(logoPreview)}
+                        src={logoContentUrl}
                         alt="Logo de la clínica"
                         className="max-h-full max-w-full object-contain"
                       />
@@ -497,12 +688,13 @@ export function SettingsPage() {
                         )}
                         Seleccionar logo…
                       </Button>
-                      {logoPreview && (
+                      {logoContentUrl && (
                         <Button
                           type="button"
                           variant="ghost"
                           size="sm"
                           onClick={clearLogo}
+                          disabled={deleteLogo.isPending}
                         >
                           <X className="size-4" />
                           Quitar
@@ -537,7 +729,10 @@ export function SettingsPage() {
                     <div key={logo.id} className="relative group border rounded-lg p-2 flex flex-col items-center gap-2 bg-muted/20">
                       <div className="h-16 w-full flex items-center justify-center">
                         <img
-                          src={convertFileSrc(logo.logoPath)}
+                          src={
+                            secondaryLogoContentUrls[logo.id] ??
+                            `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><text x="50%" y="50%" font-size="10" text-anchor="middle" dy=".35em" fill="#999">${logo.name}</text></svg>`
+                          }
                           alt={logo.name}
                           className="max-h-full max-w-full object-contain"
                         />
@@ -721,54 +916,51 @@ export function SettingsPage() {
                   </FormItem>
                 )}
               />
-              <FormField
-                control={form.control}
-                name="pkcs12Path"
-                render={({ field }) => (
-                  <FormItem className="sm:col-span-2">
-                    <FormLabel>Certificado digital (.p12/.pfx)</FormLabel>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={pickPkcs12}
-                        disabled={importingPkcs12}
-                      >
-                        {importingPkcs12 ? (
-                          <Loader2 className="animate-spin" />
-                        ) : (
-                          <FileKey2 className="size-4" />
-                        )}
-                        {field.value ? "Reemplazar certificado…" : "Importar certificado…"}
-                      </Button>
-                      {field.value && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={clearPkcs12}
-                        >
-                          <X className="size-4" />
-                          Quitar
-                        </Button>
-                      )}
-                    </div>
-                    {field.value && (
-                      <p className="text-muted-foreground font-mono text-xs break-all">
-                        {field.value}
-                      </p>
+              <div className="space-y-2 sm:col-span-2">
+                <Label>Certificado digital (.p12/.pfx)</Label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={pickPkcs12}
+                    disabled={importPkcs12.isPending}
+                  >
+                    {importPkcs12.isPending ? (
+                      <Loader2 className="animate-spin" />
+                    ) : (
+                      <FileKey2 className="size-4" />
                     )}
-                    <FormDescription>
-                      El archivo se copia a la carpeta de la app; la ruta se
-                      guarda en la configuración. Los reportes se firman
-                      criptográficamente (PAdES, Ley 527 de 1999) con este
-                      certificado.
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
+                    {settings?.certificate
+                      ? "Reemplazar certificado…"
+                      : "Importar certificado…"}
+                  </Button>
+                  {settings?.certificate && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={clearPkcs12}
+                      disabled={deletePkcs12.isPending}
+                    >
+                      <X className="size-4" />
+                      Quitar
+                    </Button>
+                  )}
+                </div>
+                {settings?.certificate && (
+                  <p className="text-muted-foreground font-mono text-xs break-all">
+                    {settings.certificate.fileName ?? settings.certificate.kind}
+                    {settings.certificate.sizeBytes > 0
+                      ? ` · ${Math.max(1, Math.round(settings.certificate.sizeBytes / 1024))} KB`
+                      : ""}
+                  </p>
                 )}
-              />
+                <p className="text-muted-foreground text-sm">
+                  El certificado se almacena en la base de datos y se usa para
+                  firmar los reportes (PAdES, Ley 527 de 1999).
+                </p>
+              </div>
             </CardContent>
           </Card>
 
@@ -977,20 +1169,45 @@ export function SettingsPage() {
                 Mantenimiento y Respaldo
               </CardTitle>
               <CardDescription>
-                Crea una copia de seguridad en un archivo .zip con toda la base de datos y recursos (firmas, logos).
+                Copia real de la base de Firebird (archivo .fbk), con ensayo de
+                restauración incluido: la copia no se da por buena hasta que
+                restaura. Incluye pacientes, historiales, facturas, logos y
+                firmas porque viven en la base.
               </CardDescription>
             </CardHeader>
-            <CardContent>
-              <Button 
-                type="button" 
-                variant="outline" 
-                onClick={createBackup} 
-                disabled={backingUp}
-                className="gap-2"
-              >
-                {backingUp ? <Loader2 className="animate-spin size-4" /> : <DatabaseBackup className="size-4" />}
-                Descargar Copia de Seguridad
-              </Button>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button 
+                  type="button" 
+                  variant="outline" 
+                  onClick={createBackup} 
+                  disabled={backingUp || verifyingBackup || backupSupport?.canCreate === false}
+                  className="gap-2"
+                >
+                  {backingUp ? <Loader2 className="animate-spin size-4" /> : <DatabaseBackup className="size-4" />}
+                  Crear copia de seguridad (.fbk)
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={verifyBackup}
+                  disabled={backingUp || verifyingBackup || backupSupport?.canVerify === false}
+                  className="gap-2"
+                >
+                  {verifyingBackup ? <Loader2 className="animate-spin size-4" /> : <ShieldAlert className="size-4" />}
+                  Verificar una copia…
+                </Button>
+              </div>
+              {backupSupport && (!backupSupport.canCreate || !backupSupport.canVerify) && (
+                <p className="text-muted-foreground text-xs">
+                  {backupSupport.message}
+                </p>
+              )}
+              <p className="text-muted-foreground text-xs">
+                {backupStatus?.lastBackupAt
+                  ? `Última copia verificada: ${backupStatus.lastBackupAt}${backupStatus.lastBackupFile ? ` · ${backupStatus.lastBackupFile}` : ""}`
+                  : "Aún no se ha registrado una copia verificada en esta base."}
+              </p>
             </CardContent>
           </Card>
 

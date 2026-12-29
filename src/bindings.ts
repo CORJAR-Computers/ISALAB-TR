@@ -4,14 +4,77 @@ import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	/**  Estado de la conexión Firebird Embedded (banner de setup en la UI). */
+	/**
+	 *  Estado real de la conexión Firebird (ping con timeout).
+	 * 
+	 *  No se limita a leer el arranque: si el servidor se cayó o volvió, este
+	 *  comando lo refleja y limpia el pool para que la app se recupere sola.
+	 */
 	dbHealth: () => __TAURI_INVOKE<DbHealth>("db_health"),
+	/**
+	 *  Reenvía al log un error o aviso capturado en la UI.
+	 * 
+	 *  Nunca falla la operación del usuario por no poder escribir el log: si el
+	 *  archivo no está disponible el mensaje se pierde, pero la acción sigue.
+	 */
+	logFrontend: (level: string, message: string, context: string | null) => __TAURI_INVOKE<void>("log_frontend", { level, message, context }),
+	/**
+	 *  Escribe el diagnóstico en `dest_path` y devuelve la ruta.
+	 * 
+	 *  `dest_path` lo elige el usuario con el diálogo de guardar; la extensión la
+	 *  pone la UI (`.zip`).
+	 */
+	exportDiagnostics: (destPath: string) => typedError<string, AppError>(__TAURI_INVOKE("export_diagnostics", { destPath })),
+	getDbConnection: () => __TAURI_INVOKE<DbConnectionInfo>("get_db_connection"),
+	/**
+	 *  Guarda la conexión al servidor en `db-connection.json`.
+	 * 
+	 *  No exige sesión a propósito: si la base no está configurada o no responde
+	 *  no se puede iniciar sesión, y sin esto el equipo quedaría bloqueado. Solo
+	 *  escribe un archivo local del propio PC (la contraseña va cifrada con DPAPI).
+	 *  El cambio se aplica al reiniciar la aplicación.
+	 */
+	saveDbConnection: (input: SaveDbConnectionInput) => typedError<string, AppError>(__TAURI_INVOKE("save_db_connection", { input })),
+	/**
+	 *  Prueba una conexión sin guardarla.
+	 * 
+	 *  Si la contraseña viene vacía se usa la actual: así «Probar» funciona al
+	 *  abrir el diálogo sin volver a escribirla.
+	 */
+	testDbConnection: (input: SaveDbConnectionInput) => __TAURI_INVOKE<DbTestResult>("test_db_connection", { input }),
 	/**
 	 *  Búsqueda global (paleta Ctrl+K): pacientes, muestras, facturas y cirugías
 	 *  por código o nombre, con su destino de navegación en la UI.
 	 */
 	globalSearch: (query: string) => typedError<GlobalSearchResult[], AppError>(__TAURI_INVOKE("global_search", { query })),
-	createLocalBackup: (destPath: string) => typedError<string, AppError>(__TAURI_INVOKE("create_local_backup", { destPath })),
+	/**
+	 *  Exporta la configuración local no sensible a un archivo JSON (sin secretos,
+	 *  sin certificados). Se usa para llevar la configuración de un PC a otro o
+	 *  como respaldo documental de los ajustes de la clínica.
+	 */
+	exportLocalConfig: (destPath: string) => typedError<string, AppError>(__TAURI_INVOKE("export_local_config", { destPath })),
+	/**
+	 *  Devuelve el estado del último backup del servidor Firebird.
+	 *  Lee las claves `ops.last_backup_at` y `ops.last_backup_file` de la tabla OPS.
+	 */
+	getServerBackupStatus: () => typedError<BackupStatus, AppError>(__TAURI_INVOKE("get_server_backup_status")),
+	/**  Indica si este equipo puede crear y verificar copias reales de Firebird. */
+	getBackupSupport: () => __TAURI_INVOKE<BackupSupport>("get_backup_support"),
+	/**
+	 *  Crea una copia **real** de la base (`.fbk`) y comprueba que restaura.
+	 * 
+	 *  La verificación no es opcional: una copia que no se puede restaurar no es
+	 *  una copia. Si la restauración falla, el archivo queda en disco (para poder
+	 *  analizarlo) pero el comando devuelve el error con esa ruta.
+	 */
+	createDatabaseBackup: (destPath: string) => typedError<DatabaseBackup, AppError>(__TAURI_INVOKE("create_database_backup", { destPath })),
+	/**
+	 *  Restaura una copia `.fbk` en un archivo temporal para demostrar que sirve.
+	 * 
+	 *  No toca la base viva: el ensayo se hace sobre el archivo restaurado en
+	 *  `%TEMP%` y se borra al terminar.
+	 */
+	verifyDatabaseBackup: (backupPath: string) => typedError<DatabaseBackup, AppError>(__TAURI_INVOKE("verify_database_backup", { backupPath })),
 	/**
 	 *  Guarda el CSV de muestras (mesa de trabajo con filtros actuales) en
 	 *  `dest_path` (elegido con el diálogo de guardar del SO) y devuelve la ruta.
@@ -22,11 +85,193 @@ export const commands = {
 	 *  búsqueda) en `dest_path` y devuelve la ruta.
 	 */
 	exportResultsCsv: (destPath: string, status: string | null, search: string | null) => typedError<string, AppError>(__TAURI_INVOKE("export_results_csv", { destPath, status, search })),
+	/**  Lista las categorías del catálogo (operativas; admin puede ver inactivas). */
+	listServiceCategories: () => typedError<ServiceCategory[], AppError>(__TAURI_INVOKE("list_service_categories")),
+	/**  Lista TODAS las categorías, incluidas las inactivas (solo ADMIN). */
+	listAllServiceCategories: () => typedError<ServiceCategory[], AppError>(__TAURI_INVOKE("list_all_service_categories")),
+	/**  Crea o actualiza una categoría del catálogo (ADMIN). */
+	saveServiceCategory: (input: SaveServiceCategoryInput) => typedError<ServiceCategory, AppError>(__TAURI_INVOKE("save_service_category", { input })),
+	/**  Da de baja una categoría (baja lógica si tiene servicios; ADMIN). */
+	deleteServiceCategory: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("delete_service_category", { id })),
+	/**  Lista servicios del catálogo con filtros (lectura para toda la sesión). */
+	listServices: (categoryId: number | null, search: string | null, includeInactive: boolean | null) => typedError<Service[], AppError>(__TAURI_INVOKE("list_services", { categoryId, search, includeInactive })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>({...i,taxRate:i.taxRate==null?i.taxRate:i.taxRate})) } : v) as typeof v)),
+	/**  Obtiene un servicio por ID. */
+	getService: (id: number) => typedError<{
+	id: number,
+	code: string,
+	name: string,
+	categoryId: number,
+	categoryName: string,
+	description: string | null,
+	durationMin: number,
+	price: number,
+	/**  NULL = usa el IVA global de la clínica. */
+	taxRate: number | null,
+	requiresVet: boolean,
+	requiresGroomer: boolean,
+	/**  NULL = todas las especies. */
+	speciesId: number | null,
+	sortOrder: number,
+	isActive: boolean,
+} | null, AppError>(__TAURI_INVOKE("get_service", { id })).then((v) => ((v.status === "ok" ? { ...v, data: v.data==null?v.data:({...v.data,taxRate:v.data.taxRate==null?v.data.taxRate:v.data.taxRate}) } : v) as typeof v)),
+	/**  Crea o actualiza un servicio del catálogo (ADMIN). */
+	saveService: (input: SaveServiceInput) => typedError<Service, AppError>(__TAURI_INVOKE("save_service", { input: ({...input,taxRate:input.taxRate==null?input.taxRate:input.taxRate}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,taxRate:v.data.taxRate==null?v.data.taxRate:v.data.taxRate}) } : v) as typeof v)),
+	/**  Activa o desactiva un servicio (baja lógica; ADMIN). */
+	setServiceActive: (id: number, active: boolean) => typedError<Service, AppError>(__TAURI_INVOKE("set_service_active", { id, active })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,taxRate:v.data.taxRate==null?v.data.taxRate:v.data.taxRate}) } : v) as typeof v)),
+	/**
+	 *  Lista la cola de recepción con filtros: fecha (YYYY-MM-DD), estado y
+	 *  búsqueda libre. Urgentes primero.
+	 */
+	listVisits: (date: string | null, status: string | null, search: string | null) => typedError<VisitListItem[], AppError>(__TAURI_INVOKE("list_visits", { date, status, search })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>i) } : v) as typeof v)),
+	/**  Ficha completa de una visita (con sus líneas de servicio). */
+	getVisit: (id: number) => typedError<{
+	id: number,
+	/**  Código único (V-YYYY-NNNN). */
+	code: string,
+	patientId: number,
+	patientName: string,
+	ownerId: number,
+	ownerName: string,
+	appointmentId: number | null,
+	/**  YYYY-MM-DD HH:MM:SS */
+	arrivedAt: string,
+	/**  NORMAL | URGENTE */
+	priority: string,
+	/**  EN_ESPERA | EN_ATENCION | FINALIZADA | FACTURADA | CANCELADA */
+	status: string,
+	notes: string | null,
+	createdByName: string | null,
+	services: VisitService[],
+} | null, AppError>(__TAURI_INVOKE("get_visit", { id })).then((v) => ((v.status === "ok" ? { ...v, data: v.data==null?v.data:({...v.data,services:v.data.services.map(i=>({...i,taxRate:i.taxRate==null?i.taxRate:i.taxRate}))}) } : v) as typeof v)),
+	/**
+	 *  Check-in de un paciente: crea la visita con sus servicios iniciales
+	 *  (precios congelados del catálogo en este instante).
+	 */
+	createVisit: (input: CreateVisitInput) => typedError<Visit, AppError>(__TAURI_INVOKE("create_visit", { input })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,services:v.data.services.map(i=>({...i,taxRate:i.taxRate==null?i.taxRate:i.taxRate}))}) } : v) as typeof v)),
+	/**
+	 *  Cambia el estado de la visita (EN_ESPERA → EN_ATENCION → FINALIZADA;
+	 *  CANCELADA posible desde estados no facturados).
+	 */
+	setVisitStatus: (id: number, status: string) => typedError<Visit, AppError>(__TAURI_INVOKE("set_visit_status", { id, status })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,services:v.data.services.map(i=>({...i,taxRate:i.taxRate==null?i.taxRate:i.taxRate}))}) } : v) as typeof v)),
+	/**  Agrega un servicio a la visita (snapshot de precio del catálogo). */
+	addVisitService: (visitId: number, input: AddVisitServiceInput) => typedError<VisitService, AppError>(__TAURI_INVOKE("add_visit_service", { visitId, input })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,taxRate:v.data.taxRate==null?v.data.taxRate:v.data.taxRate}) } : v) as typeof v)),
+	/**  Quita una línea PENDIENTE de la visita. */
+	removeVisitService: (visitId: number, lineId: number) => typedError<null, AppError>(__TAURI_INVOKE("remove_visit_service", { visitId, lineId })),
+	/**
+	 *  Cambia el estado de una línea (PENDIENTE → EN_PROCESO → COMPLETADA/CANCELADA).
+	 *  El peluquero/veterinario usa esto desde su bandeja.
+	 */
+	updateVisitServiceStatus: (visitId: number, lineId: number, input: UpdateVisitServiceStatusInput) => typedError<VisitService, AppError>(__TAURI_INVOKE("update_visit_service_status", { visitId, lineId, input })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,taxRate:v.data.taxRate==null?v.data.taxRate:v.data.taxRate}) } : v) as typeof v)),
+	/**
+	 *  Cobra la visita: genera la factura desde las líneas con precio congelado
+	 *  y marca la visita FACTURADA. Una sola factura por visita.
+	 */
+	checkoutVisit: (visitId: number, paymentMethod: string | null, notes: string | null) => typedError<Invoice, AppError>(__TAURI_INVOKE("checkout_visit", { visitId, paymentMethod, notes })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,items:v.data.items.map(i=>i)}) } : v) as typeof v)),
+	/**
+	 *  Lista la agenda de una ventana de fechas (`from`/`to` inclusive,
+	 *  YYYY-MM-DD) con filtros opcionales de estado y profesional.
+	 */
+	listAppointments: (from: string, to: string, status: string | null, professionalId: number | null) => typedError<AppointmentListItem[], AppError>(__TAURI_INVOKE("list_appointments", { from, to, status, professionalId })),
+	/**  Ficha completa de una cita. */
+	getAppointment: (id: number) => typedError<{
+	id: number,
+	/**  Código único (C-YYYY-NNNN). */
+	code: string,
+	patientId: number,
+	patientName: string,
+	ownerId: number,
+	ownerName: string,
+	serviceId: number,
+	serviceName: string,
+	serviceCode: string,
+	categoryId: number,
+	categoryName: string,
+	professionalId: number | null,
+	professionalName: string | null,
+	/**  YYYY-MM-DD HH:MM:SS */
+	scheduledAt: string,
+	durationMin: number,
+	/**  PROGRAMADA | CONFIRMADA | EN_ATENCION | ATENDIDA | NO_ASISTIO | CANCELADA */
+	status: string,
+	notes: string | null,
+	createdAt: string,
+	updatedAt: string,
+} | null, AppError>(__TAURI_INVOKE("get_appointment", { id })),
+	/**  Crea una cita. Valida solapamiento de horarios. */
+	createAppointment: (input: CreateAppointmentInput) => typedError<Appointment, AppError>(__TAURI_INVOKE("create_appointment", { input })),
+	/**  Cambia el estado de una cita (máquina de estados). */
+	setAppointmentStatus: (id: number, input: UpdateAppointmentStatusInput) => typedError<Appointment, AppError>(__TAURI_INVOKE("set_appointment_status", { id, input })),
+	/**  Anula una cita (CANCELADA). */
+	cancelAppointment: (id: number) => typedError<Appointment, AppError>(__TAURI_INVOKE("cancel_appointment", { id })),
+	/**
+	 *  Check-in: convierte la cita en visita (crea VISITA con APPOINTMENT_ID y
+	 *  la cita pasa a ATENDIDA).
+	 */
+	checkInAppointment: (id: number) => typedError<Visit, AppError>(__TAURI_INVOKE("check_in_appointment", { id })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,services:v.data.services.map(i=>({...i,taxRate:i.taxRate==null?i.taxRate:i.taxRate}))}) } : v) as typeof v)),
+	/**  Ficha de sesión de la línea de servicio, o `None` si aún no existe. */
+	getGroomingSession: (visitServiceId: number) => typedError<{
+	id: number,
+	visitServiceId: number,
+	visitId: number,
+	serviceName: string,
+	patientId: number,
+	patientName: string,
+	ownerName: string,
+	/**  Peluquero asignado a la sesión. */
+	groomerId: number | null,
+	groomerName: string | null,
+	/**  Corte de raza, higiénico, cachorro… */
+	style: string | null,
+	/**  Medicado, antipulgas… */
+	bathType: string | null,
+	coatCondition: string | null,
+	/**  0 = sin enredos … 3 = enredo severo. */
+	mattingLevel: number,
+	weightKg: number | null,
+	/**  Tranquilo, nervioso, agresivo… */
+	behavior: string | null,
+	productsUsed: string | null,
+	/**  YYYY-MM-DD HH:MM:SS (NULL si no inició). */
+	startedAt: string | null,
+	finishedAt: string | null,
+	/**  YYYY-MM-DD (NULL si no se sugiere próximo turno). */
+	nextSuggestedAt: string | null,
+	notes: string | null,
+	createdAt: string,
+	updatedAt: string,
+} | null, AppError>(__TAURI_INVOKE("get_grooming_session", { visitServiceId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data==null?v.data:({...v.data,weightKg:v.data.weightKg==null?v.data.weightKg:v.data.weightKg}) } : v) as typeof v)),
+	/**  Crea o actualiza la sesión de peluquería de una línea (1 sesión por línea). */
+	upsertGroomingSession: (input: UpsertGroomingSessionInput) => typedError<GroomingSession, AppError>(__TAURI_INVOKE("upsert_grooming_session", { input: ({...input,weightKg:input.weightKg==null?input.weightKg:input.weightKg}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,weightKg:v.data.weightKg==null?v.data.weightKg:v.data.weightKg}) } : v) as typeof v)),
+	/**
+	 *  Cierra la sesión (FINISHED_AT) y la línea de servicio pasa a COMPLETADA;
+	 *  sugiere el próximo turno con NEXT_SUGGESTED_AT.
+	 */
+	finishGroomingSession: (visitServiceId: number, input: FinishGroomingSessionInput) => typedError<GroomingSession, AppError>(__TAURI_INVOKE("finish_grooming_session", { visitServiceId, input })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,weightKg:v.data.weightKg==null?v.data.weightKg:v.data.weightKg}) } : v) as typeof v)),
+	/**  Tablero del día: líneas de peluquería de las visitas de una fecha. */
+	listGroomingDay: (date: string) => typedError<GroomingDayLine[], AppError>(__TAURI_INVOKE("list_grooming_day", { date })),
+	/**  Próximos turnos sugeridos por sesiones cerradas (recordatorios). */
+	listGroomingReminders: () => typedError<GroomingReminder[], AppError>(__TAURI_INVOKE("list_grooming_reminders")),
+	/**  Fotos antes/después (o documentos) de una visita, más recientes primero. */
+	listVisitAttachments: (visitId: number) => typedError<VisitAttachment[], AppError>(__TAURI_INVOKE("list_visit_attachments", { visitId })),
+	/**  Lee un archivo adjunto de visita y lo guarda como BLOB en Firebird. */
+	addVisitAttachment: (sourcePath: string, input: AddVisitAttachmentInput) => typedError<VisitAttachment, AppError>(__TAURI_INVOKE("add_visit_attachment", { sourcePath, input })),
+	/**  Elimina un adjunto de visita: borra su registro y el BLOB almacenado en la base. */
+	deleteVisitAttachment: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("delete_visit_attachment", { id })),
+	/**  Devuelve el contenido (BLOB) de un adjunto de visita como `data:` URL. */
+	getVisitAttachmentContent: (id: number) => typedError<AttachmentContent, AppError>(__TAURI_INVOKE("get_visit_attachment_content", { id })),
+	/**
+	 *  Abre el archivo adjunto de visita en el visor por defecto del SO
+	 *  (materializa el BLOB en %TEMP% y lo lanza).
+	 */
+	openVisitAttachment: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("open_visit_attachment", { id })),
 	listSpecies: () => typedError<Species[], AppError>(__TAURI_INVOKE("list_species")),
 	listBreeds: (speciesId: number) => typedError<Breed[], AppError>(__TAURI_INVOKE("list_breeds", { speciesId })),
-	listSampleTypes: () => typedError<SampleType[], AppError>(__TAURI_INVOKE("list_sample_types")),
+	listSampleTypes: () => typedError<SampleType[], AppError>(__TAURI_INVOKE("list_sample_types")).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>({...i,minVolumeMl:i.minVolumeMl==null?i.minVolumeMl:i.minVolumeMl})) } : v) as typeof v)),
 	listAnalytes: () => typedError<Analyte[], AppError>(__TAURI_INVOKE("list_analytes")),
-	/**  Crea un analito nuevo en el catálogo de laboratorio (p. ej. desde Ajustes → Equipos y rangos → "nuevo analito"). Requiere rol VET o ADMIN. */
+	/**
+	 *  Crea un analito nuevo en el catálogo de laboratorio (p. ej. desde
+	 *  Ajustes → Equipos y rangos → "nuevo analito"). Requiere rol VET o ADMIN.
+	 */
 	createAnalyte: (input: CreateAnalyteInput) => typedError<Analyte, AppError>(__TAURI_INVOKE("create_analyte", { input })),
 	/**  Catálogo de vacunas del esquema (Rabia, Polivalente, FeLV…). */
 	listVaccineTypes: () => typedError<VaccineType[], AppError>(__TAURI_INVOKE("list_vaccine_types")),
@@ -88,21 +333,21 @@ export const commands = {
 	ageMonths: number,
 } | null, AppError>(__TAURI_INVOKE("get_patient_by_code", { code })),
 	createPatient: (input: CreatePatientInput) => typedError<Patient, AppError>(__TAURI_INVOKE("create_patient", { input })),
-	getClinicalHistory: (patientId: number) => typedError<ClinicalHistory, AppError>(__TAURI_INVOKE("get_clinical_history", { patientId })),
+	getClinicalHistory: (patientId: number) => typedError<ClinicalHistory, AppError>(__TAURI_INVOKE("get_clinical_history", { patientId })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,samples:v.data.samples.map(i=>({...i,results:i.results.map(i=>({...i,refMin:i.refMin==null?i.refMin:i.refMin,refMax:i.refMax==null?i.refMax:i.refMax,customRefMin:i.customRefMin==null?i.customRefMin:i.customRefMin,customRefMax:i.customRefMax==null?i.customRefMax:i.customRefMax,deltaVariation:i.deltaVariation==null?i.deltaVariation:i.deltaVariation}))})),visits:v.data.visits.map(i=>i),groomingSessions:v.data.groomingSessions.map(i=>({...i,weightKg:i.weightKg==null?i.weightKg:i.weightKg})),charges:v.data.charges.map(i=>i)}) } : v) as typeof v)),
 	createConsultation: (input: CreateConsultationInput) => typedError<Consultation, AppError>(__TAURI_INVOKE("create_consultation", { input })),
 	/**  Recepción de muestra analítica (trazabilidad: código M-YYYY-NNNN, estado RECIBIDA). */
-	createSample: (input: CreateSampleInput) => typedError<Sample, AppError>(__TAURI_INVOKE("create_sample", { input })),
+	createSample: (input: CreateSampleInput) => typedError<Sample, AppError>(__TAURI_INVOKE("create_sample", { input })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,results:v.data.results.map(i=>({...i,refMin:i.refMin==null?i.refMin:i.refMin,refMax:i.refMax==null?i.refMax:i.refMax,customRefMin:i.customRefMin==null?i.customRefMin:i.customRefMin,customRefMax:i.customRefMax==null?i.customRefMax:i.customRefMax,deltaVariation:i.deltaVariation==null?i.deltaVariation:i.deltaVariation}))}) } : v) as typeof v)),
 	/**
 	 *  Carga un resultado de laboratorio; valida el rango de referencia por
 	 *  especie/edad/sexo vía stored procedure y finaliza la muestra.
 	 *  Invalida el cache de IA para esta muestra.
 	 */
-	registerLabResult: (input: RegisterResultInput) => typedError<LabResult, AppError>(__TAURI_INVOKE("register_lab_result", { input })),
+	registerLabResult: (input: RegisterResultInput) => typedError<LabResult, AppError>(__TAURI_INVOKE("register_lab_result", { input: ({...input,customRefMin:input.customRefMin==null?input.customRefMin:input.customRefMin,customRefMax:input.customRefMax==null?input.customRefMax:input.customRefMax}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,refMin:v.data.refMin==null?v.data.refMin:v.data.refMin,refMax:v.data.refMax==null?v.data.refMax:v.data.refMax,customRefMin:v.data.customRefMin==null?v.data.customRefMin:v.data.customRefMin,customRefMax:v.data.customRefMax==null?v.data.customRefMax:v.data.customRefMax,deltaVariation:v.data.deltaVariation==null?v.data.deltaVariation:v.data.deltaVariation}) } : v) as typeof v)),
 	/**
 	 *  Carga varios resultados de una misma muestra (grilla de panel o
 	 *  importación desde analizador) y devuelve todos los resultados.
 	 */
-	registerLabResults: (input: RegisterResultsInput) => typedError<LabResult[], AppError>(__TAURI_INVOKE("register_lab_results", { input })),
+	registerLabResults: (input: RegisterResultsInput) => typedError<LabResult[], AppError>(__TAURI_INVOKE("register_lab_results", { input: ({...input,results:input.results.map(i=>({...i,customRefMin:i.customRefMin==null?i.customRefMin:i.customRefMin,customRefMax:i.customRefMax==null?i.customRefMax:i.customRefMax}))}) })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>({...i,refMin:i.refMin==null?i.refMin:i.refMin,refMax:i.refMax==null?i.refMax:i.refMax,customRefMin:i.customRefMin==null?i.customRefMin:i.customRefMin,customRefMax:i.customRefMax==null?i.customRefMax:i.customRefMax,deltaVariation:i.deltaVariation==null?i.deltaVariation:i.deltaVariation})) } : v) as typeof v)),
 	/**  Elimina un resultado analítico de una muestra (por ID de muestra y analito). */
 	deleteLabResult: (sampleId: number, analyteId: number) => typedError<null, AppError>(__TAURI_INVOKE("delete_lab_result", { sampleId, analyteId })),
 	/**
@@ -148,15 +393,15 @@ export const commands = {
 	rejectedAt: string | null,
 	rejectedBy: string | null,
 	rejectionReason: string | null,
-} | null, AppError>(__TAURI_INVOKE("get_sample", { id })),
+} | null, AppError>(__TAURI_INVOKE("get_sample", { id })).then((v) => ((v.status === "ok" ? { ...v, data: v.data==null?v.data:({...v.data,results:v.data.results.map(i=>({...i,refMin:i.refMin==null?i.refMin:i.refMin,refMax:i.refMax==null?i.refMax:i.refMax,customRefMin:i.customRefMin==null?i.customRefMin:i.customRefMin,customRefMax:i.customRefMax==null?i.customRefMax:i.customRefMax,deltaVariation:i.deltaVariation==null?i.deltaVariation:i.deltaVariation}))}) } : v) as typeof v)),
 	/**  Cambia el estado de una muestra (RECIBIDA→EN_PROCESO, →ANULADA). */
-	setSampleStatus: (id: number, status: string) => typedError<Sample, AppError>(__TAURI_INVOKE("set_sample_status", { id, status })),
+	setSampleStatus: (id: number, status: string) => typedError<Sample, AppError>(__TAURI_INVOKE("set_sample_status", { id, status })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,results:v.data.results.map(i=>({...i,refMin:i.refMin==null?i.refMin:i.refMin,refMax:i.refMax==null?i.refMax:i.refMax,customRefMin:i.customRefMin==null?i.customRefMin:i.customRefMin,customRefMax:i.customRefMax==null?i.customRefMax:i.customRefMax,deltaVariation:i.deltaVariation==null?i.deltaVariation:i.deltaVariation}))}) } : v) as typeof v)),
 	/**  Registra la calidad preanalítica de una muestra (interferencia HIL). */
-	setSampleQuality: (id: number, qualityIndex: string | null, qualitySeverity: string | null, qualityNote: string | null) => typedError<Sample, AppError>(__TAURI_INVOKE("set_sample_quality", { id, qualityIndex, qualitySeverity, qualityNote })),
+	setSampleQuality: (id: number, qualityIndex: string | null, qualitySeverity: string | null, qualityNote: string | null) => typedError<Sample, AppError>(__TAURI_INVOKE("set_sample_quality", { id, qualityIndex, qualitySeverity, qualityNote })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,results:v.data.results.map(i=>({...i,refMin:i.refMin==null?i.refMin:i.refMin,refMax:i.refMax==null?i.refMax:i.refMax,customRefMin:i.customRefMin==null?i.customRefMin:i.customRefMin,customRefMax:i.customRefMax==null?i.customRefMax:i.customRefMax,deltaVariation:i.deltaVariation==null?i.deltaVariation:i.deltaVariation}))}) } : v) as typeof v)),
 	/**  Rechaza una muestra (RECIBIDA/EN_PROCESO → RECHAZADA) con motivo. */
-	rejectSample: (id: number, reason: string) => typedError<Sample, AppError>(__TAURI_INVOKE("reject_sample", { id, reason })),
+	rejectSample: (id: number, reason: string) => typedError<Sample, AppError>(__TAURI_INVOKE("reject_sample", { id, reason })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,results:v.data.results.map(i=>({...i,refMin:i.refMin==null?i.refMin:i.refMin,refMax:i.refMax==null?i.refMax:i.refMax,customRefMin:i.customRefMin==null?i.customRefMin:i.customRefMin,customRefMax:i.customRefMax==null?i.customRefMax:i.customRefMax,deltaVariation:i.deltaVariation==null?i.deltaVariation:i.deltaVariation}))}) } : v) as typeof v)),
 	/**  Reabre una muestra rechazada (RECHAZADA → RECIBIDA). */
-	reopenSample: (id: number) => typedError<Sample, AppError>(__TAURI_INVOKE("reopen_sample", { id })),
+	reopenSample: (id: number) => typedError<Sample, AppError>(__TAURI_INVOKE("reopen_sample", { id })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,results:v.data.results.map(i=>({...i,refMin:i.refMin==null?i.refMin:i.refMin,refMax:i.refMax==null?i.refMax:i.refMax,customRefMin:i.customRefMin==null?i.customRefMin:i.customRefMin,customRefMax:i.customRefMax==null?i.customRefMax:i.customRefMax,deltaVariation:i.deltaVariation==null?i.deltaVariation:i.deltaVariation}))}) } : v) as typeof v)),
 	/**  Historial de rechazos y reaperturas de una muestra (quién, cuándo, motivo). */
 	listSampleEvents: (sampleId: number) => typedError<SampleEvent[], AppError>(__TAURI_INVOKE("list_sample_events", { sampleId })),
 	/**  Historial de notificaciones de una muestra (quién, cuándo, canal, estado). */
@@ -203,7 +448,7 @@ export const commands = {
 	/**  Cambia el estado de la orden (RECIBIDA/EN_PROCESO/COMPLETADA/ANULADA). */
 	setLabOrderStatus: (id: number, status: string) => typedError<LabOrder, AppError>(__TAURI_INVOKE("set_lab_order_status", { id, status })),
 	/**  Accesiona la orden: crea una muestra ligada (tubo del tipo indicado). */
-	accessionLabOrder: (input: AccessionOrderInput) => typedError<Sample, AppError>(__TAURI_INVOKE("accession_lab_order", { input })),
+	accessionLabOrder: (input: AccessionOrderInput) => typedError<Sample, AppError>(__TAURI_INVOKE("accession_lab_order", { input })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,results:v.data.results.map(i=>({...i,refMin:i.refMin==null?i.refMin:i.refMin,refMax:i.refMax==null?i.refMax:i.refMax,customRefMin:i.customRefMin==null?i.customRefMin:i.customRefMin,customRefMax:i.customRefMax==null?i.customRefMax:i.customRefMax,deltaVariation:i.deltaVariation==null?i.deltaVariation:i.deltaVariation}))}) } : v) as typeof v)),
 	/**  Orden de la que proviene una muestra (para precargar paneles en la ficha). */
 	getOrderForSample: (sampleId: number) => typedError<{
 	id: number,
@@ -241,15 +486,15 @@ export const commands = {
 	/**  Lista los materiales de control activos. */
 	listQcMaterials: () => typedError<QcControlMaterial[], AppError>(__TAURI_INVOKE("list_qc_materials")),
 	/**  Objetivos (media/SD) de un material de control. */
-	listQcTargets: (controlMaterialId: number) => typedError<QcTarget[], AppError>(__TAURI_INVOKE("list_qc_targets", { controlMaterialId })),
+	listQcTargets: (controlMaterialId: number) => typedError<QcTarget[], AppError>(__TAURI_INVOKE("list_qc_targets", { controlMaterialId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>i) } : v) as typeof v)),
 	/**  Crea o actualiza un material de control con sus objetivos. */
-	saveQcMaterial: (input: QcMaterialInput) => typedError<QcControlMaterial, AppError>(__TAURI_INVOKE("save_qc_material", { input })),
+	saveQcMaterial: (input: QcMaterialInput) => typedError<QcControlMaterial, AppError>(__TAURI_INVOKE("save_qc_material", { input: ({...input,targets:input.targets.map(i=>i)}) })),
 	/**  Elimina un material de control (cascade sobre objetivos, corridas y mediciones). */
 	deleteQcMaterial: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("delete_qc_material", { id })),
 	/**  Registra una corrida de control evaluando las reglas de Westgard. */
-	recordQcRun: (input: QcRunInput) => typedError<QcRun, AppError>(__TAURI_INVOKE("record_qc_run", { input })),
+	recordQcRun: (input: QcRunInput) => typedError<QcRun, AppError>(__TAURI_INVOKE("record_qc_run", { input: ({...input,measurements:input.measurements.map(i=>i)}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,measurements:v.data.measurements.map(i=>({...i,zScore:i.zScore==null?i.zScore:i.zScore}))}) } : v) as typeof v)),
 	/**  Lista corridas de control (opcionalmente de un material). */
-	listQcRuns: (controlMaterialId: number | null) => typedError<QcRun[], AppError>(__TAURI_INVOKE("list_qc_runs", { controlMaterialId })),
+	listQcRuns: (controlMaterialId: number | null) => typedError<QcRun[], AppError>(__TAURI_INVOKE("list_qc_runs", { controlMaterialId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>({...i,measurements:i.measurements.map(i=>({...i,zScore:i.zScore==null?i.zScore:i.zScore}))})) } : v) as typeof v)),
 	/**  Elimina una corrida de control (con sus mediciones). */
 	deleteQcRun: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("delete_qc_run", { id })),
 	/**  Datos para el gráfico Levey-Jennings de un analito. */
@@ -258,12 +503,19 @@ export const commands = {
 	analyteId: number,
 	analyteName: string,
 	unit: string | null,
-	mean: number | null,
-	sd: number | null,
+	mean: number,
+	sd: number,
 	points: QcChartPoint[],
-} | null, AppError>(__TAURI_INVOKE("get_qc_chart", { controlMaterialId, analyteId })),
+} | null, AppError>(__TAURI_INVOKE("get_qc_chart", { controlMaterialId, analyteId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data==null?v.data:({...v.data,points:v.data.points.map(i=>i)}) } : v) as typeof v)),
 	/**  Estado de la última corrida QC por analizador (badge de alerta). */
 	listQcAnalyzerStatus: () => typedError<QcAnalyzerStatus[], AppError>(__TAURI_INVOKE("list_qc_analyzer_status")),
+	/**
+	 *  Datos de marca públicos de la clínica (nombre comercial y tagline).
+	 * 
+	 *  No exige sesión: el login los usa para mostrar «Clínica Veterinaria» (o el
+	 *  tagline configurado) antes de autenticar. No expone ningún secreto.
+	 */
+	getClinicBranding: () => typedError<ClinicBranding, AppError>(__TAURI_INVOKE("get_clinic_branding")),
 	/**
 	 *  Configuración de la clínica (nombre, NIT, IVA, firma de reportes…).
 	 * 
@@ -275,20 +527,29 @@ export const commands = {
 	getClinicSettings: () => typedError<ClinicSettings, AppError>(__TAURI_INVOKE("get_clinic_settings")),
 	saveClinicSettings: (input: ClinicSettings) => typedError<ClinicSettings, AppError>(__TAURI_INVOKE("save_clinic_settings", { input })),
 	/**
-	 *  Copia el logo seleccionado a la carpeta de datos de la app y devuelve su
-	 *  ruta. De este modo el logo persiste aunque se mueva/borre el original.
+	 *  Lee el archivo de logo y lo almacena como BLOB en `CLINIC_ASSETS` (KIND =
+	 *  LOGO). Los tres PCs ven el mismo logo (no depende de carpetas compartidas).
 	 */
-	importClinicLogo: (sourcePath: string) => typedError<string, AppError>(__TAURI_INVOKE("import_clinic_logo", { sourcePath })),
+	importClinicLogo: (sourcePath: string) => typedError<ClinicAsset, AppError>(__TAURI_INVOKE("import_clinic_logo", { sourcePath })),
 	/**
-	 *  Valida y copia un certificado digital PKCS#12 (.p12/.pfx) a la carpeta de
-	 *  datos de la app. Devuelve la ruta persistida para guardarla en la
-	 *  configuración. La contraseña solo se usa para la validación y NUNCA se
-	 *  guarda en la base de datos (se pide de nuevo al firmar).
+	 *  Importa un certificado PKCS#12 (.p12/.pfx) como BLOB en `CLINIC_ASSETS`
+	 *  (KIND = CERT_P12). Valida el contenedor y guarda la contraseña solo en
+	 *  memoria (state).
 	 */
-	importPkcs12: (sourcePath: string, password: string) => typedError<string, AppError>(__TAURI_INVOKE("import_pkcs12", { sourcePath, password })),
+	importPkcs12: (sourcePath: string, password: string) => typedError<ClinicAsset, AppError>(__TAURI_INVOKE("import_pkcs12", { sourcePath, password })),
 	listSecondaryLogos: () => typedError<SecondaryLogo[], AppError>(__TAURI_INVOKE("list_secondary_logos")),
 	importSecondaryLogo: (name: string, sourcePath: string) => typedError<SecondaryLogo, AppError>(__TAURI_INVOKE("import_secondary_logo", { name, sourcePath })),
 	deleteSecondaryLogo: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("delete_secondary_logo", { id })),
+	/**  Devuelve el contenido (BLOB) del logo principal como `data:` URL. */
+	getClinicLogoContent: () => typedError<number[] | null, AppError>(__TAURI_INVOKE("get_clinic_logo_content")),
+	/**  Elimina el logo principal de `CLINIC_ASSETS`. */
+	deleteClinicLogo: () => typedError<null, AppError>(__TAURI_INVOKE("delete_clinic_logo")),
+	/**  Devuelve el contenido (BLOB) de un logo secundario como `data:` URL. */
+	getSecondaryLogoContent: (id: number) => typedError<number[] | null, AppError>(__TAURI_INVOKE("get_secondary_logo_content", { id })),
+	/**  Elimina el certificado PKCS#12 de `CLINIC_ASSETS` y de la memoria. */
+	deletePkcs12: () => typedError<null, AppError>(__TAURI_INVOKE("delete_pkcs12")),
+	/**  Devuelve el contenido (BLOB) del certificado PKCS#12 para firmar. */
+	getPkcs12Content: () => typedError<number[] | null, AppError>(__TAURI_INVOKE("get_pkcs12_content")),
 	/**
 	 *  Prueba la conexión con la API de Groq usando la clave configurada.
 	 *  Devuelve `Ok` con un mensaje breve si la clave es válida, o un `AppError`
@@ -316,7 +577,7 @@ export const commands = {
 	mustChangePassword: boolean,
 } | null, AppError>(__TAURI_INVOKE("get_session")),
 	/**  Genera el informe PDF de una muestra (con resultados) y devuelve la ruta. */
-	generateClinicalReport: (sampleId: number, overrideLogoPath: string | null, saveLogoPreference: boolean | null) => typedError<ReportFile, AppError>(__TAURI_INVOKE("generate_clinical_report", { sampleId, overrideLogoPath, saveLogoPreference })),
+	generateClinicalReport: (sampleId: number, overrideLogoId: number | null, saveLogoPreference: boolean | null) => typedError<ReportFile, AppError>(__TAURI_INVOKE("generate_clinical_report", { sampleId, overrideLogoId, saveLogoPreference })),
 	/**  Genera la fórmula médica (receta) de una consulta y devuelve la ruta. */
 	generateFormulaMedica: (consultationId: number) => typedError<ReportFile, AppError>(__TAURI_INVOKE("generate_formula_medica", { consultationId })),
 	/**  Genera el consentimiento informado de una cirugía programada. */
@@ -377,9 +638,9 @@ export const commands = {
 	/**  Cambia el estado de una cirugía (PROGRAMADA→EN_CURSO/COMPLETADA/CANCELADA). */
 	setSurgeryStatus: (id: number, status: string) => typedError<Surgery, AppError>(__TAURI_INVOKE("set_surgery_status", { id, status })),
 	/**  Emite una factura con items; calcula subtotal, IVA y total en Rust. */
-	createInvoice: (input: CreateInvoiceInput) => typedError<Invoice, AppError>(__TAURI_INVOKE("create_invoice", { input })),
+	createInvoice: (input: CreateInvoiceInput) => typedError<Invoice, AppError>(__TAURI_INVOKE("create_invoice", { input: ({...input,taxRate:input.taxRate==null?input.taxRate:input.taxRate,items:input.items.map(i=>i)}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,items:v.data.items.map(i=>i)}) } : v) as typeof v)),
 	/**  Listado de facturas con filtros por estado y búsqueda. */
-	listInvoices: (status: string | null, search: string | null) => typedError<InvoiceListItem[], AppError>(__TAURI_INVOKE("list_invoices", { status, search })),
+	listInvoices: (status: string | null, search: string | null) => typedError<InvoiceListItem[], AppError>(__TAURI_INVOKE("list_invoices", { status, search })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>i) } : v) as typeof v)),
 	/**  Conteo de facturas por estado (sin cargar las filas completas). */
 	countInvoices: () => typedError<StatusCount[], AppError>(__TAURI_INVOKE("count_invoices")),
 	/**  Ficha completa de una factura (con items). */
@@ -395,38 +656,95 @@ export const commands = {
 	consultationId: number | null,
 	/**  YYYY-MM-DD HH:MM:SS */
 	issueDate: string,
-	subtotal: number | null,
-	taxRate: number | null,
-	taxAmount: number | null,
-	total: number | null,
+	subtotal: number,
+	taxRate: number,
+	taxAmount: number,
+	total: number,
 	/**  EMITIDA | PAGADA | ANULADA */
 	status: string,
 	paymentMethod: string | null,
 	notes: string | null,
 	items: InvoiceItem[],
-} | null, AppError>(__TAURI_INVOKE("get_invoice", { id })),
-	/**  Cambia el estado de una factura (EMITIDA→PAGADA/ANULADA, PAGADA→ANULADA). */
-	setInvoiceStatus: (id: number, status: string) => typedError<Invoice, AppError>(__TAURI_INVOKE("set_invoice_status", { id, status })),
+} | null, AppError>(__TAURI_INVOKE("get_invoice", { id })).then((v) => ((v.status === "ok" ? { ...v, data: v.data==null?v.data:({...v.data,items:v.data.items.map(i=>i)}) } : v) as typeof v)),
+	/**
+	 *  Anula una factura sin pagos vigentes. El estado `PAGADA` solo lo produce
+	 *  el registro de pagos (`register_payment`), no este comando.
+	 */
+	setInvoiceStatus: (id: number, status: string) => typedError<Invoice, AppError>(__TAURI_INVOKE("set_invoice_status", { id, status })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,items:v.data.items.map(i=>i)}) } : v) as typeof v)),
+	/**  Catálogo de métodos de pago (para el diálogo de cobro). */
+	listPaymentMethods: (includeInactive: boolean | null) => typedError<PaymentMethod[], AppError>(__TAURI_INVOKE("list_payment_methods", { includeInactive })),
+	/**  Registra una recepción (abono o pago total) con formas de pago mixtas. */
+	registerPayment: (input: RegisterPaymentInput) => typedError<Payment, AppError>(__TAURI_INVOKE("register_payment", { input: ({...input,lines:input.lines.map(i=>i),allocations:input.allocations.map(i=>i)}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,lines:v.data.lines.map(i=>i),allocations:v.data.allocations.map(i=>i)}) } : v) as typeof v)),
+	/**
+	 *  Anula una recepción con motivo: revierte su efectivo en la caja abierta,
+	 *  libera las facturas y devuelve el saldo a su estado real.
+	 */
+	voidPayment: (paymentId: number, reason: string) => typedError<Payment, AppError>(__TAURI_INVOKE("void_payment", { paymentId, reason })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,lines:v.data.lines.map(i=>i),allocations:v.data.allocations.map(i=>i)}) } : v) as typeof v)),
+	/**  Reporte del período separando facturado (emisión) de cobrado (recepción). */
+	getBillingReport: (from: string, to: string) => typedError<BillingReport, AppError>(__TAURI_INVOKE("get_billing_report", { from, to })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,methods:v.data.methods.map(i=>i)}) } : v) as typeof v)),
+	/**  Saldo derivado de una factura (total, abonado, saldo y estado de cobro). */
+	getInvoiceBalance: (invoiceId: number) => typedError<InvoiceBalance, AppError>(__TAURI_INVOKE("get_invoice_balance", { invoiceId })),
+	/**  Historial de pagos aplicados a una factura. */
+	listInvoicePayments: (invoiceId: number) => typedError<Payment[], AppError>(__TAURI_INVOKE("list_invoice_payments", { invoiceId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>({...i,lines:i.lines.map(i=>i),allocations:i.allocations.map(i=>i)})) } : v) as typeof v)),
+	/**  Sesión de caja abierta actual, o `None` si no hay ninguna. */
+	getOpenCashSession: () => typedError<{
+	id: number,
+	/**  CAJ-00000001… */
+	code: string,
+	/**  YYYY-MM-DD HH:MM:SS */
+	openedAt: string,
+	openedBy: number,
+	openedByName: string | null,
+	openingFloat: number,
+	/**  ABIERTA | CERRADA */
+	status: string,
+	closedAt: string | null,
+	closedByName: string | null,
+	expectedCash: number | null,
+	countedCash: number | null,
+	difference: number | null,
+	totalBilled: number | null,
+	totalCollected: number | null,
+	notes: string | null,
+} | null, AppError>(__TAURI_INVOKE("get_open_cash_session")).then((v) => ((v.status === "ok" ? { ...v, data: v.data==null?v.data:({...v.data,expectedCash:v.data.expectedCash==null?v.data.expectedCash:v.data.expectedCash,countedCash:v.data.countedCash==null?v.data.countedCash:v.data.countedCash,difference:v.data.difference==null?v.data.difference:v.data.difference,totalBilled:v.data.totalBilled==null?v.data.totalBilled:v.data.totalBilled,totalCollected:v.data.totalCollected==null?v.data.totalCollected:v.data.totalCollected}) } : v) as typeof v)),
+	/**  Abre la caja con su base inicial. Falla si ya hay una abierta. */
+	openCashSession: (openingFloat: number, notes: string | null) => typedError<CashSession, AppError>(__TAURI_INVOKE("open_cash_session", { openingFloat, notes })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,expectedCash:v.data.expectedCash==null?v.data.expectedCash:v.data.expectedCash,countedCash:v.data.countedCash==null?v.data.countedCash:v.data.countedCash,difference:v.data.difference==null?v.data.difference:v.data.difference,totalBilled:v.data.totalBilled==null?v.data.totalBilled:v.data.totalBilled,totalCollected:v.data.totalCollected==null?v.data.totalCollected:v.data.totalCollected}) } : v) as typeof v)),
+	/**  Registra un gasto, retiro o ajuste en la caja abierta. */
+	addCashMovement: (input: AddCashMovementInput) => typedError<CashMovement, AppError>(__TAURI_INVOKE("add_cash_movement", { input })),
+	/**  Movimientos de una sesión (por defecto, la caja abierta). */
+	listCashMovements: (sessionId: number | null) => typedError<CashMovement[], AppError>(__TAURI_INVOKE("list_cash_movements", { sessionId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>i) } : v) as typeof v)),
+	/**  Resumen de una sesión: cifras, métodos, movimientos y arqueo. */
+	getCashSessionSummary: (sessionId: number | null) => typedError<CashSessionSummary, AppError>(__TAURI_INVOKE("get_cash_session_summary", { sessionId })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,session:({...v.data.session,expectedCash:v.data.session.expectedCash==null?v.data.session.expectedCash:v.data.session.expectedCash,countedCash:v.data.session.countedCash==null?v.data.session.countedCash:v.data.session.countedCash,difference:v.data.session.difference==null?v.data.session.difference:v.data.session.difference,totalBilled:v.data.session.totalBilled==null?v.data.session.totalBilled:v.data.session.totalBilled,totalCollected:v.data.session.totalCollected==null?v.data.session.totalCollected:v.data.session.totalCollected}),countedCash:v.data.countedCash==null?v.data.countedCash:v.data.countedCash,difference:v.data.difference==null?v.data.difference:v.data.difference,methods:v.data.methods.map(i=>i),movements:v.data.movements.map(i=>i),countLines:v.data.countLines.map(i=>i)}) } : v) as typeof v)),
+	/**  Cierra la caja abierta con el arqueo por denominación. */
+	closeCashSession: (input: CloseCashInput) => typedError<CashSessionSummary, AppError>(__TAURI_INVOKE("close_cash_session", { input: ({...input,countLines:input.countLines.map(i=>i)}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,session:({...v.data.session,expectedCash:v.data.session.expectedCash==null?v.data.session.expectedCash:v.data.session.expectedCash,countedCash:v.data.session.countedCash==null?v.data.session.countedCash:v.data.session.countedCash,difference:v.data.session.difference==null?v.data.session.difference:v.data.session.difference,totalBilled:v.data.session.totalBilled==null?v.data.session.totalBilled:v.data.session.totalBilled,totalCollected:v.data.session.totalCollected==null?v.data.session.totalCollected:v.data.session.totalCollected}),countedCash:v.data.countedCash==null?v.data.countedCash:v.data.countedCash,difference:v.data.difference==null?v.data.difference:v.data.difference,methods:v.data.methods.map(i=>i),movements:v.data.movements.map(i=>i),countLines:v.data.countLines.map(i=>i)}) } : v) as typeof v)),
+	/**  Historial de sesiones de caja, más reciente primero. */
+	listCashSessions: (limit: number | null) => typedError<CashSession[], AppError>(__TAURI_INVOKE("list_cash_sessions", { limit })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>({...i,expectedCash:i.expectedCash==null?i.expectedCash:i.expectedCash,countedCash:i.countedCash==null?i.countedCash:i.countedCash,difference:i.difference==null?i.difference:i.difference,totalBilled:i.totalBilled==null?i.totalBilled:i.totalBilled,totalCollected:i.totalCollected==null?i.totalCollected:i.totalCollected})) } : v) as typeof v)),
+	/**  Genera el PDF de cierre de caja (arqueo, totales por método y movimientos). */
+	generateCashClosePdf: (sessionId: number) => typedError<ReportFile, AppError>(__TAURI_INVOKE("generate_cash_close_pdf", { sessionId })),
 	/**
 	 *  Métricas del panel de control: contadores, agenda de próximas citas y
 	 *  cirugías, refuerzos de vacunación y últimas muestras.
 	 */
-	getDashboardStats: () => typedError<DashboardStats, AppError>(__TAURI_INVOKE("get_dashboard_stats")),
+	getDashboardStats: () => typedError<DashboardStats, AppError>(__TAURI_INVOKE("get_dashboard_stats")).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,turnaroundBySampleType:v.data.turnaroundBySampleType.map(i=>i),revenueByCategory:v.data.revenueByCategory.map(i=>i),lastCashDifference:v.data.lastCashDifference==null?v.data.lastCashDifference:v.data.lastCashDifference}) } : v) as typeof v)),
 	/**
-	 *  Copia una foto de placa, frotis o electroforesis a la carpeta de datos de
-	 *  la app (app_data/attachments) y la asocia al resultado. Devuelve el
-	 *  adjunto creado para refrescar la UI.
+	 *  Lee un archivo adjunto y lo guarda como BLOB en Firebird. Los tres PCs de
+	 *  la clínica ven el mismo archivo (no depende de carpetas compartidas).
 	 */
 	attachResultFile: (resultId: number, sourcePath: string) => typedError<ResultAttachment, AppError>(__TAURI_INVOKE("attach_result_file", { resultId, sourcePath })),
-	/**  Elimina un adjunto: borra el archivo de la carpeta de datos y su registro. */
+	/**  Elimina un adjunto: borra su registro y el BLOB almacenado en la base. */
 	deleteResultAttachment: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("delete_result_attachment", { id })),
+	/**
+	 *  Devuelve el contenido (BLOB) de un adjunto como `data:` URL listo para el
+	 *  webview (los tres PCs ven el mismo archivo).
+	 */
+	getResultAttachmentContent: (id: number) => typedError<AttachmentContent, AppError>(__TAURI_INVOKE("get_result_attachment_content", { id })),
 	/**
 	 *  Lista el registro de auditoría con paginación y filtros (solo ADMIN).
 	 *  Orden descendente (más reciente primero).
 	 */
 	listAuditLog: (limit: number | null, offset: number | null, username: string | null, action: string | null, dateFrom: string | null, dateTo: string | null) => typedError<AuditLogEntry[], AppError>(__TAURI_INVOKE("list_audit_log", { limit, offset, username, action, dateFrom, dateTo })),
 	interpretLabResults: (sampleId: number) => typedError<string, AppError>(__TAURI_INVOKE("interpret_lab_results", { sampleId })),
-	getPatientLabTrends: (patientId: number, analyteId: number) => typedError<TrendPoint[], AppError>(__TAURI_INVOKE("get_patient_lab_trends", { patientId, analyteId })),
+	getPatientLabTrends: (patientId: number, analyteId: number) => typedError<TrendPoint[], AppError>(__TAURI_INVOKE("get_patient_lab_trends", { patientId, analyteId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>({...i,refMin:i.refMin==null?i.refMin:i.refMin,refMax:i.refMax==null?i.refMax:i.refMax})) } : v) as typeof v)),
 	/**  Lista los equipos analizadores configurados (con su nº de rangos). */
 	listAnalyzers: () => typedError<Analyzer[], AppError>(__TAURI_INVOKE("list_analyzers")),
 	/**  Crea un equipo analizador (marca/modelo). */
@@ -438,11 +756,11 @@ export const commands = {
 	/**  Elimina un equipo que no tenga muestras asociadas (borra sus rangos). */
 	deleteAnalyzer: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("delete_analyzer", { id })),
 	/**  Rangos de referencia de un equipo (o de todos si `analyzer_id` es NULL). */
-	listReferenceRanges: (analyzerId: number | null) => typedError<ReferenceRange[], AppError>(__TAURI_INVOKE("list_reference_ranges", { analyzerId })),
+	listReferenceRanges: (analyzerId: number | null) => typedError<ReferenceRange[], AppError>(__TAURI_INVOKE("list_reference_ranges", { analyzerId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>({...i,criticalMin:i.criticalMin==null?i.criticalMin:i.criticalMin,criticalMax:i.criticalMax==null?i.criticalMax:i.criticalMax})) } : v) as typeof v)),
 	/**  Crea un rango de referencia para un equipo. */
-	createReferenceRange: (input: ReferenceRangeInput) => typedError<ReferenceRange, AppError>(__TAURI_INVOKE("create_reference_range", { input })),
+	createReferenceRange: (input: ReferenceRangeInput) => typedError<ReferenceRange, AppError>(__TAURI_INVOKE("create_reference_range", { input: ({...input,criticalMin:input.criticalMin==null?input.criticalMin:input.criticalMin,criticalMax:input.criticalMax==null?input.criticalMax:input.criticalMax}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,criticalMin:v.data.criticalMin==null?v.data.criticalMin:v.data.criticalMin,criticalMax:v.data.criticalMax==null?v.data.criticalMax:v.data.criticalMax}) } : v) as typeof v)),
 	/**  Actualiza un rango de referencia existente. */
-	updateReferenceRange: (id: number, input: ReferenceRangeInput) => typedError<ReferenceRange, AppError>(__TAURI_INVOKE("update_reference_range", { id, input })),
+	updateReferenceRange: (id: number, input: ReferenceRangeInput) => typedError<ReferenceRange, AppError>(__TAURI_INVOKE("update_reference_range", { id, input: ({...input,criticalMin:input.criticalMin==null?input.criticalMin:input.criticalMin,criticalMax:input.criticalMax==null?input.criticalMax:input.criticalMax}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,criticalMin:v.data.criticalMin==null?v.data.criticalMin:v.data.criticalMin,criticalMax:v.data.criticalMax==null?v.data.criticalMax:v.data.criticalMax}) } : v) as typeof v)),
 	/**  Elimina un rango de referencia. */
 	deleteReferenceRange: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("delete_reference_range", { id })),
 	/**  Fuentes automáticas configuradas (carpeta vigilada por analizador). */
@@ -481,6 +799,80 @@ export const commands = {
 	 *  sondeo (o "Probar ahora") volverá a intentar importarlo.
 	 */
 	deleteAnalyzerImportJob: (jobId: number) => typedError<null, AppError>(__TAURI_INVOKE("delete_analyzer_import_job", { jobId })),
+	/**  Espacios físicos de la clínica (caniles, gateras, boxes…). */
+	listResources: (includeInactive: boolean | null) => typedError<Resource[], AppError>(__TAURI_INVOKE("list_resources", { includeInactive })),
+	/**  Tablero de estancias: recursos con su ocupación actual. */
+	listResourceBoard: () => typedError<ResourceBoardItem[], AppError>(__TAURI_INVOKE("list_resource_board")),
+	/**  Crea o edita un recurso (solo ADMIN). */
+	saveResource: (input: SaveResourceInput) => typedError<Resource, AppError>(__TAURI_INVOKE("save_resource", { input })),
+	/**  Lista estancias con filtros opcionales (estado, tipo, paciente). */
+	listStays: (status: string | null, kind: string | null, patientId: number | null) => typedError<StayListItem[], AppError>(__TAURI_INVOKE("list_stays", { status, kind, patientId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>i) } : v) as typeof v)),
+	/**  Estancia completa por id. */
+	getStay: (id: number) => typedError<{
+	id: number,
+	/**  Código E-YYYY-NNNN. */
+	code: string,
+	patientId: number,
+	patientName: string,
+	ownerId: number,
+	ownerName: string,
+	ownerPhone: string | null,
+	visitId: number | null,
+	resourceId: number | null,
+	resourceName: string | null,
+	/**  GUARDERIA | HOSPEDAJE | HOSPITALIZACION */
+	kind: string,
+	/**  ABIERTA | CERRADA | CANCELADA */
+	status: string,
+	/**  YYYY-MM-DD HH:MM:SS */
+	checkInAt: string,
+	checkOutAt: string | null,
+	dailyRate: number,
+	notes: string | null,
+	/**  Días de estancia (mín. 1 mientras esté abierta). */
+	days: number,
+	/**  Valor estimado de la estancia hasta la fecha actual. */
+	estimatedTotal: number,
+} | null, AppError>(__TAURI_INVOKE("get_stay", { id })).then((v) => ((v.status === "ok" ? { ...v, data: v.data==null?v.data:v.data } : v) as typeof v)),
+	/**  Ingreso de una estancia (guardería, hospedaje u hospitalización). */
+	createStay: (input: CreateStayInput) => typedError<Stay, AppError>(__TAURI_INVOKE("create_stay", { input: ({...input,dailyRate:input.dailyRate==null?input.dailyRate:input.dailyRate}) })),
+	/**  Check-out de una estancia. */
+	checkOutStay: (id: number, input: CheckOutStayInput) => typedError<Stay, AppError>(__TAURI_INVOKE("check_out_stay", { id, input })),
+	/**  Cancela una estancia abierta. */
+	cancelStay: (id: number) => typedError<Stay, AppError>(__TAURI_INVOKE("cancel_stay", { id })),
+	/**  Añade un evento a la bitácora de cuidados de la estancia. */
+	addStayEvent: (stayId: number, input: CreateStayEventInput) => typedError<StayEvent, AppError>(__TAURI_INVOKE("add_stay_event", { stayId, input })),
+	/**  Bitácora de cuidados de una estancia. */
+	listStayEvents: (stayId: number) => typedError<StayEvent[], AppError>(__TAURI_INVOKE("list_stay_events", { stayId })),
+	/**  Catálogo de productos con su stock actual. */
+	listProducts: (search: string | null, category: string | null, includeInactive: boolean | null) => typedError<ProductStockItem[], AppError>(__TAURI_INVOKE("list_products", { search, category, includeInactive })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>({...i,product:({...i.product,taxRate:i.product.taxRate==null?i.product.taxRate:i.product.taxRate})})) } : v) as typeof v)),
+	/**  Producto del catálogo por id. */
+	getProduct: (id: number) => typedError<{
+	id: number,
+	/**  Código interno (SKU) único. */
+	code: string,
+	name: string,
+	/**  ALIMENTO | MEDICAMENTO | ACCESORIO | INSUMO */
+	category: string,
+	/**  UNIDAD | KG | LT | PAQUETE | CAJA | BOLSA */
+	unit: string,
+	costPrice: number,
+	salePrice: number,
+	/**  IVA del producto; NULL = usa el IVA global de la clínica. */
+	taxRate: number | null,
+	/**  Stock mínimo para la alerta de reposición. */
+	minStock: number,
+	active: boolean,
+	notes: string | null,
+} | null, AppError>(__TAURI_INVOKE("get_product", { id })).then((v) => ((v.status === "ok" ? { ...v, data: v.data==null?v.data:({...v.data,taxRate:v.data.taxRate==null?v.data.taxRate:v.data.taxRate}) } : v) as typeof v)),
+	/**  Crea o edita un producto del catálogo (solo ADMIN). */
+	saveProduct: (input: SaveProductInput) => typedError<Product, AppError>(__TAURI_INVOKE("save_product", { input: ({...input,costPrice:input.costPrice==null?input.costPrice:input.costPrice,salePrice:input.salePrice==null?input.salePrice:input.salePrice,taxRate:input.taxRate==null?input.taxRate:input.taxRate}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,taxRate:v.data.taxRate==null?v.data.taxRate:v.data.taxRate}) } : v) as typeof v)),
+	/**  Activa o desactiva un producto del catálogo (solo ADMIN). */
+	setProductActive: (id: number, active: boolean) => typedError<Product, AppError>(__TAURI_INVOKE("set_product_active", { id, active })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,taxRate:v.data.taxRate==null?v.data.taxRate:v.data.taxRate}) } : v) as typeof v)),
+	/**  Registra un movimiento de inventario (entrada, salida, consumo…). */
+	addStockMovement: (input: CreateStockMovementInput) => typedError<StockMovement, AppError>(__TAURI_INVOKE("add_stock_movement", { input: ({...input,unitCost:input.unitCost==null?input.unitCost:input.unitCost}) })).then((v) => ((v.status === "ok" ? { ...v, data: ({...v.data,unitCost:v.data.unitCost==null?v.data.unitCost:v.data.unitCost}) } : v) as typeof v)),
+	/**  Histórico de movimientos de inventario. */
+	listStockMovements: (productId: number | null, limit: number | null) => typedError<StockMovement[], AppError>(__TAURI_INVOKE("list_stock_movements", { productId, limit })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>({...i,unitCost:i.unitCost==null?i.unitCost:i.unitCost})) } : v) as typeof v)),
 };
 
 /* Types */
@@ -497,22 +889,35 @@ export type AccessionOrderInput = {
 	notes: string | null,
 };
 
+/**  Movimiento manual: gasto, retiro o ajuste con motivo obligatorio. */
+export type AddCashMovementInput = {
+	/**  GASTO | RETIRO | AJUSTE */
+	kind: string,
+	/**  Siempre positivo; el backend aplica el signo según el tipo. */
+	amount: number,
+	reason: string,
+};
+
+export type AddVisitAttachmentInput = {
+	visitId: number,
+	/**  BEFORE | AFTER | DOCUMENT */
+	kind: string | null,
+};
+
+export type AddVisitServiceInput = {
+	serviceId: number,
+	/**  Profesional asignado a esta línea. */
+	professionalId: number | null,
+	quantity: number,
+	notes: string | null,
+};
+
 export type Analyte = {
 	id: number,
 	code: string,
 	name: string,
 	unit: string | null,
 	method: string | null,
-};
-
-/**  Entrada para crear un analito nuevo (catálogo de laboratorio). */
-export type CreateAnalyteInput = {
-	/**  Código corto único (p. ej. "LACT"). Se normaliza a mayúsculas. */
-	code: string,
-	name: string,
-	unit: string | null,
-	method: string | null,
-	description: string | null,
 };
 
 /**  Conteo de un analito (para el ranking de los más solicitados). */
@@ -585,6 +990,65 @@ export type AnalyzerSource = {
 /**  Error tipado de la app. Se serializa como `{ type, data }` para el frontend. */
 export type AppError = { type: "Db"; data: string } | { type: "NotFound"; data: string } | { type: "Validation"; data: string } | { type: "Forbidden"; data: string } | { type: "Internal"; data: string };
 
+/**  Cita de la agenda generalizada (cualquier servicio del catálogo). */
+export type Appointment = {
+	id: number,
+	/**  Código único (C-YYYY-NNNN). */
+	code: string,
+	patientId: number,
+	patientName: string,
+	ownerId: number,
+	ownerName: string,
+	serviceId: number,
+	serviceName: string,
+	serviceCode: string,
+	categoryId: number,
+	categoryName: string,
+	professionalId: number | null,
+	professionalName: string | null,
+	/**  YYYY-MM-DD HH:MM:SS */
+	scheduledAt: string,
+	durationMin: number,
+	/**  PROGRAMADA | CONFIRMADA | EN_ATENCION | ATENDIDA | NO_ASISTIO | CANCELADA */
+	status: string,
+	notes: string | null,
+	createdAt: string,
+	updatedAt: string,
+};
+
+/**  Fila del listado de citas (sin notas ni timestamps de creación). */
+export type AppointmentListItem = {
+	id: number,
+	code: string,
+	patientId: number,
+	patientName: string,
+	ownerId: number,
+	ownerName: string,
+	serviceId: number,
+	serviceName: string,
+	/**  Categoría del servicio (p. ej. PELUQUERIA) para filtrar la agenda. */
+	categoryId: number,
+	categoryName: string,
+	scheduledAt: string,
+	durationMin: number,
+	status: string,
+	professionalName: string | null,
+};
+
+/**
+ *  Contenido de un archivo almacenado como BLOB en Firebird.
+ * 
+ *  El backend lee el BLOB y lo entrega al webview como `data:` URL para que un
+ *  `<img>` lo muestre sin rutas locales (los tres PCs ven el mismo archivo).
+ */
+export type AttachmentContent = {
+	fileName: string,
+	mimeType: string | null,
+	sizeBytes: number,
+	/**  `data:<mime>;base64,<...>` listo para usar en el webview. */
+	dataUrl: string,
+};
+
 /**  Fila del registro de auditoría (USER_AUDIT_LOG). */
 export type AuditLogEntry = {
 	id: number,
@@ -595,15 +1059,171 @@ export type AuditLogEntry = {
 	createdAt: string,
 };
 
+/**  Estado del último backup del servidor Firebird. */
+export type BackupStatus = {
+	lastBackupAt: string | null,
+	lastBackupFile: string | null,
+};
+
+/**  Disponibilidad de las copias reales (`gbak`) en este equipo. */
+export type BackupSupport = {
+	/**
+	 *  Crear la copia exige gbak **y** una base remota (en embedded el archivo
+	 *  lo mantiene abierto la app).
+	 */
+	canCreate: boolean,
+	/**  Verificar solo exige gbak: restaura en un archivo temporal distinto. */
+	canVerify: boolean,
+	gbakPath: string | null,
+	message: string,
+};
+
+/**  Total cobrado con un método dentro de un período. */
+export type BillingMethodTotal = {
+	methodCode: string,
+	methodName: string,
+	amount: number,
+};
+
+/**
+ *  Reporte de facturación de un período: separa lo **facturado** (facturas
+ *  emitidas, sin anuladas) de lo **cobrado** (recepciones aplicadas) y deja el
+ *  saldo pendiente de las facturas emitidas en el rango.
+ */
+export type BillingReport = {
+	/**  YYYY-MM-DD (inclusive) */
+	fromDate: string,
+	/**  YYYY-MM-DD (inclusive) */
+	toDate: string,
+	billedTotal: number,
+	billedTax: number,
+	billedCount: number,
+	collectedTotal: number,
+	collectedCount: number,
+	/**  Saldo de las facturas emitidas en el período que sigue sin cobrarse. */
+	outstandingTotal: number,
+	methods: BillingMethodTotal[],
+};
+
 export type Breed = {
 	id: number,
 	speciesId: number,
 	name: string,
 };
 
+export type CashCountInput = {
+	denomination: number,
+	quantity: number,
+};
+
+/**  Línea de arqueo por denominación. */
+export type CashCountLine = {
+	denomination: number,
+	quantity: number,
+	subtotal: number,
+};
+
+/**  Total cobrado por método de pago dentro de una sesión. */
+export type CashMethodTotal = {
+	methodCode: string,
+	methodName: string,
+	amount: number,
+};
+
+/**  Movimiento manual o automático de caja. */
+export type CashMovement = {
+	id: number,
+	cashSessionId: number,
+	/**  PAGO_EFECTIVO | GASTO | RETIRO | DEVOLUCION | AJUSTE */
+	kind: string,
+	/**  Firmado: los ingresos son positivos y los egresos negativos. */
+	amount: number,
+	paymentId: number | null,
+	reason: string | null,
+	createdByName: string | null,
+	/**  YYYY-MM-DD HH:MM:SS */
+	createdAt: string,
+};
+
+/**  Sesión de caja (apertura/cierre). Solo puede haber una ABIERTA. */
+export type CashSession = {
+	id: number,
+	/**  CAJ-00000001… */
+	code: string,
+	/**  YYYY-MM-DD HH:MM:SS */
+	openedAt: string,
+	openedBy: number,
+	openedByName: string | null,
+	openingFloat: number,
+	/**  ABIERTA | CERRADA */
+	status: string,
+	closedAt: string | null,
+	closedByName: string | null,
+	expectedCash: number | null,
+	countedCash: number | null,
+	difference: number | null,
+	totalBilled: number | null,
+	totalCollected: number | null,
+	notes: string | null,
+};
+
+/**  Resumen completo de una sesión: cifras, movimientos y arqueo. */
+export type CashSessionSummary = {
+	session: CashSession,
+	openingFloat: number,
+	expectedCash: number,
+	countedCash: number | null,
+	difference: number | null,
+	totalBilled: number,
+	totalCollected: number,
+	/**  Suma de ingresos de caja (pagos en efectivo y ajustes positivos). */
+	cashIn: number,
+	/**  Suma de egresos de caja (gastos, retiros, devoluciones y ajustes negativos). */
+	cashOut: number,
+	paymentsCount: number,
+	methods: CashMethodTotal[],
+	movements: CashMovement[],
+	countLines: CashCountLine[],
+};
+
 export type ChangePasswordInput = {
 	currentPassword: string,
 	newPassword: string,
+};
+
+/**  Cierre de estancia (check-out). */
+export type CheckOutStayInput = {
+	/**  YYYY-MM-DD HH:MM:SS (vacío = ahora). */
+	checkOutAt: string | null,
+	notes: string | null,
+};
+
+/**
+ *  Metadatos de un activo único de la clínica (`CLINIC_ASSETS`).
+ * 
+ *  El contenido (BLOB) se pide aparte con los comandos de contenido; el
+ *  formulario solo necesita saber qué hay y cuándo se actualizó.
+ */
+export type ClinicAsset = {
+	/**  LOGO | CERT_P12 */
+	kind: string,
+	fileName: string | null,
+	mimeType: string | null,
+	sizeBytes: number,
+	updatedAt: string,
+};
+
+/**
+ *  Datos de marca públicos de la clínica (nombre comercial y tagline).
+ * 
+ *  No exigen sesión: el login los necesita para mostrar la marca antes de
+ *  que el usuario se autentique.
+ */
+export type ClinicBranding = {
+	/**  Nombre comercial configurado (o el valor por defecto). */
+	clinicName: string,
+	/**  Texto de marca (login, sidebar, About); NULL = usar "Clínica Veterinaria". */
+	tagline: string | null,
 };
 
 /**  Configuración de la clínica (tabla CLINIC_SETTINGS, claves planas). */
@@ -613,17 +1233,18 @@ export type ClinicSettings = {
 	address: string | null,
 	phone: string | null,
 	city: string | null,
-	logoPath: string | null,
+	/**  Logo principal guardado como BLOB (NULL = logo de ISALAB). */
+	logo: ClinicAsset | null,
 	/**  IVA por defecto (%). */
-	taxRate: number | null,
+	taxRate: number,
 	currency: string,
 	/**  GRAPHIC (imagen) o DIGITAL (PKCS#12). */
 	signatureMode: string,
 	vetName: string,
 	vetLicense: string | null,
 	groqApiKey: string | null,
-	/**  Ruta al archivo PKCS#12 (.p12/.pfx) para firma digital. */
-	pkcs12Path: string | null,
+	/**  Certificado PKCS#12 guardado como BLOB (solo ADMIN lo ve). */
+	certificate: ClinicAsset | null,
 	/**  Contraseña del certificado PKCS#12 (solo en memoria, nunca se persiste). */
 	pkcs12Password: string | null,
 	/**  Servidor SMTP para notificaciones por email (NULL = sin configurar). */
@@ -637,6 +1258,15 @@ export type ClinicSettings = {
 	smtpPassword: string | null,
 	/**  Remitente (dirección "de" de los correos). */
 	smtpFrom: string | null,
+	/**  Texto de marca (login, sidebar, About); NULL = usar "Clínica Veterinaria". */
+	tagline: string | null,
+	/**
+	 *  Duración por defecto de la sesión de estética (minutos) cuando el
+	 *  servicio del catálogo no la define.
+	 */
+	groomingDefaultDuration: number | null,
+	/**  Prefijo del ticket de turno de recepción (opcional). */
+	receptionTicketPrefix: string | null,
 };
 
 /**  Agregado del historial clínico completo de un paciente. */
@@ -646,6 +1276,18 @@ export type ClinicalHistory = {
 	consultations: Consultation[],
 	vaccines: Vaccine[],
 	samples: Sample[],
+	/**  Visitas de recepción del paciente (fase 5). */
+	visits: VisitListItem[],
+	/**  Sesiones de estética del paciente (fase 5). */
+	groomingSessions: GroomingSession[],
+	/**  Cobros (facturas) del paciente, de la más reciente (fase 5). */
+	charges: PatientChargeSummary[],
+};
+
+/**  Cierre de caja: arqueo por denominación y notas opcionales. */
+export type CloseCashInput = {
+	countLines: CashCountInput[],
+	notes: string | null,
 };
 
 export type Consultation = {
@@ -677,11 +1319,34 @@ export type ConsultationListItem = {
 	veterinarianName: string | null,
 };
 
+/**  Entrada para crear un analito nuevo (catálogo de laboratorio). */
+export type CreateAnalyteInput = {
+	/**  Código corto único (p. ej. "LACT"). Se normaliza a mayúsculas. */
+	code: string,
+	name: string,
+	unit: string | null,
+	method: string | null,
+	description: string | null,
+};
+
 export type CreateAnalyzerInput = {
 	code: string,
 	name: string,
 	manufacturer: string | null,
 	model: string | null,
+	notes: string | null,
+};
+
+/**  Entrada para crear una cita. */
+export type CreateAppointmentInput = {
+	patientId: number,
+	serviceId: number,
+	/**  Profesional asignado (veterinario, peluquero…). NULL = sin asignar. */
+	professionalId: number | null,
+	/**  YYYY-MM-DD HH:MM:SS */
+	scheduledAt: string,
+	/**  Duración en minutos (si no llega, se toma del catálogo del servicio). */
+	durationMin: number | null,
 	notes: string | null,
 };
 
@@ -710,7 +1375,12 @@ export type CreateInvoiceInput = {
 export type CreateInvoiceItemInput = {
 	description: string,
 	quantity: number,
-	unitPrice: number | null,
+	unitPrice: number,
+	/**
+	 *  Servicio del catálogo del que proviene la línea (opcional; las líneas
+	 *  manuales no lo traen). Solo rastreo: el precio de la línea es una copia.
+	 */
+	serviceId: number | null,
 };
 
 /**  Crear una orden de laboratorio. */
@@ -754,6 +1424,17 @@ export type CreatePatientInput = {
 	notes: string | null,
 };
 
+export type CreatePaymentAllocationInput = {
+	invoiceId: number,
+	amount: number,
+};
+
+export type CreatePaymentLineInput = {
+	methodCode: string,
+	amount: number,
+	reference: string | null,
+};
+
 export type CreateSampleInput = {
 	patientId: number,
 	sampleTypeId: number,
@@ -766,6 +1447,44 @@ export type CreateSampleInput = {
 	qualityIndex: string | null,
 	qualitySeverity: string | null,
 	qualityNote: string | null,
+};
+
+/**  Evento de cuidados (bitácora de la estancia). */
+export type CreateStayEventInput = {
+	/**  COMIDA | MEDICACION | PASEO | LIMPIEZA | NOTA | VETERINARIO */
+	kind: string,
+	/**  YYYY-MM-DD HH:MM:SS (vacío = ahora). */
+	occurredAt: string | null,
+	notes: string | null,
+};
+
+/**  Alta de estancia (ingreso a guardería, hospedaje u hospitalización). */
+export type CreateStayInput = {
+	patientId: number,
+	/**  Visita que originó el ingreso (opcional). */
+	visitId: number | null,
+	resourceId: number | null,
+	/**  GUARDERIA | HOSPEDAJE | HOSPITALIZACION */
+	kind: string,
+	/**  YYYY-MM-DD HH:MM:SS (vacío = ahora). */
+	checkInAt: string | null,
+	dailyRate: number | null,
+	notes: string | null,
+};
+
+/**  Movimiento de inventario (entrada, salida, consumo, devolución o ajuste). */
+export type CreateStockMovementInput = {
+	productId: number,
+	/**  Magnitud positiva siempre: el tipo define el signo. */
+	quantity: number,
+	/**  ENTRADA | SALIDA | CONSUMO | DEVOLUCION | AJUSTE */
+	kind: string,
+	unitCost: number | null,
+	reason: string | null,
+	/**  Estancia que consumió el producto (opcional). */
+	stayId: number | null,
+	/**  Visita que consumió el producto (opcional). */
+	visitId: number | null,
 };
 
 export type CreateSurgeryInput = {
@@ -799,6 +1518,15 @@ export type CreateVaccineInput = {
 	notes: string | null,
 };
 
+export type CreateVisitInput = {
+	patientId: number,
+	/**  Si no llega, se toma del paciente. */
+	ownerId: number | null,
+	priority: string | null,
+	notes: string | null,
+	services: AddVisitServiceInput[],
+};
+
 /**  Volumen de muestras recibidas en un día (tendencia). */
 export type DailySampleVolume = {
 	/**  YYYY-MM-DD */
@@ -819,26 +1547,55 @@ export type DashboardStats = {
 	samplesCancelled: number,
 	abnormalResults: number,
 	/**  Tiempo promedio recepción → finalización (en horas). */
-	avgProcessingHours: number | null,
+	avgProcessingHours: number,
 	/**
 	 *  Tiempo promedio de respuesta (recepción → finalización) por tipo de
 	 *  muestra, en minutos (ordenado de mayor a menor).
 	 */
 	turnaroundBySampleType: SampleTypeTurnaround[],
 	/**  Porcentaje de muestras finalizadas con al menos un valor fuera de rango (0-100). */
-	abnormalRate: number | null,
+	abnormalRate: number,
 	/**  Volumen de muestras recibidas en los últimos 7 días (tendencia). */
 	weeklyVolume: DailySampleVolume[],
 	/**  Analitos más solicitados (máx. 5). */
 	topAnalytes: AnalyteCount[],
 	consultationsPending: number,
 	surgeriesProgrammed: number,
+	/**  Visitas abiertas hoy (llegaron en la fecha actual). */
+	visitsToday: number,
+	/**  Visitas aún en espera (cola de recepción). */
+	visitsWaiting: number,
+	/**  Visitas urgentes sin atender. */
+	visitsUrgentWaiting: number,
+	/**
+	 *  Espera promedio de las visitas de hoy que ya iniciaron atención
+	 *  (minutos entre ARRIVED_AT y el primer STARTED_AT de sus líneas).
+	 */
+	avgWaitMinutes: number,
+	/**  Citas agendadas para hoy (todas las categorías). */
+	appointmentsToday: number,
+	/**  Líneas de estética (PELUQUERIA) en visitas de hoy. */
+	groomingSessionsToday: number,
+	/**  Ingresos del mes en curso por categoría de servicio (facturas PAGADA). */
+	revenueByCategory: RevenueByCategory[],
 	/**  Refuerzos cuya fecha ya venció. */
 	vaccinesDue: number,
 	/**  Facturas emitidas sin pagar. */
 	invoicesUnpaid: number,
 	/**  Ingresos totales (facturas PAGADA). */
-	revenueTotal: number | null,
+	revenueTotal: number,
+	/**  Cobrado hoy por fecha de recepción (pagos vigentes). */
+	collectedToday: number,
+	/**  Cobrado en el mes en curso por fecha de recepción (pagos vigentes). */
+	collectedMonth: number,
+	/**  Saldo total pendiente de las facturas vigentes. */
+	receivableTotal: number,
+	/**  Facturas vigentes con saldo mayor que cero. */
+	receivableCount: number,
+	/**  Hay una sesión de caja abierta. */
+	cashSessionOpen: boolean,
+	/**  Diferencia del último cierre (contado − esperado); `None` sin cierres. */
+	lastCashDifference: number | null,
 	/**  Próximas consultas PENDIENTE (máx. 5). */
 	upcomingConsultations: ConsultationListItem[],
 	/**  Próximas cirugías PROGRAMADA/EN_CURSO (máx. 5). */
@@ -847,15 +1604,86 @@ export type DashboardStats = {
 	upcomingVaccines: VaccineListItem[],
 	/**  Últimas muestras recibidas (máx. 5). */
 	recentSamples: SampleListItem[],
+	/**  Próximas citas de la agenda (máx. 5, PROGRAMADA/CONFIRMADA). */
+	upcomingAppointments: AppointmentListItem[],
+};
+
+/**  Copia `.fbk` creada y verificada por restauración. */
+export type DatabaseBackup = {
+	path: string,
+	/**  Bytes del `.fbk`. Se expone como `number` (Specta prohíbe i64/u64). */
+	sizeBytes: number,
+	schemaVersion: number,
+	patients: number,
+	invoices: number,
+	payments: number,
+	users: number,
+};
+
+/**  Datos de conexión que se muestran en el diálogo «Configurar servidor». */
+export type DbConnectionInfo = {
+	mode: string,
+	host: string,
+	port: number,
+	database: string,
+	user: string,
+	hasPassword: boolean,
+	target: string,
+	/**  `environment` | `file` | `default`. */
+	source: string,
 };
 
 export type DbHealth = {
+	/**  `true` solo cuando la conexión y el esquema son correctos. */
 	ok: boolean,
+	status: DbStatus,
 	message: string,
-	dbPath: string,
-	fbclientFound: boolean,
-	fbclientPath: string,
+	/**  `embedded` | `remote`. */
+	mode: string,
+	/**  Destino legible: `192.168.1.10/3050 · ISALAB`. */
+	target: string,
+	host: string,
+	port: number,
+	database: string,
+	user: string,
+	clientFound: boolean,
+	clientPath: string,
 	schemaVersion: number,
+	expectedSchemaVersion: number,
+	latencyMs: number,
+};
+
+/**  Estado de la conexión que se muestra en el banner de la UI. */
+export type DbStatus = 
+/**  Remoto sin host/usuario definidos. */
+"notConfigured" | 
+/**  No se encontró `fbclient.dll` junto a la app. */
+"clientMissing" | 
+/**  El servidor no responde (apagado, IP incorrecta, firewall, cable). */
+"serverUnreachable" | 
+/**  El servidor respondió pero rechazó las credenciales. */
+"authFailed" | 
+/**  El esquema es más antiguo que el que espera esta versión de la app. */
+"schemaTooOld" | 
+/**  El esquema es más nuevo que el que entiende esta versión de la app. */
+"schemaTooNew" | 
+/**  Conexión y esquema correctos. */
+"connected";
+
+export type DbTestResult = {
+	status: DbStatus,
+	message: string,
+	latencyMs: number,
+	schemaVersion: number,
+};
+
+/**  Cierra la sesión: FINISHED_AT, próximo turno sugerido y notas de cierre. */
+export type FinishGroomingSessionInput = {
+	/**  NULL = ahora (CURRENT_TIMESTAMP). */
+	finishedAt: string | null,
+	/**  YYYY-MM-DD o NULL. */
+	nextSuggestedAt: string | null,
+	notes: string | null,
 };
 
 /**
@@ -872,6 +1700,83 @@ export type GlobalSearchResult = {
 	subtitle: string,
 	/**  Código de trazabilidad cuando existe (PAC-, M-, FAC-…). */
 	code: string | null,
+};
+
+/**
+ *  Línea de peluquería del tablero del día: servicio de categoría PELUQUERIA
+ *  dentro de una visita de la fecha, con el estado de su sesión.
+ */
+export type GroomingDayLine = {
+	visitServiceId: number,
+	visitId: number,
+	visitCode: string,
+	patientId: number,
+	patientName: string,
+	ownerName: string,
+	serviceId: number,
+	serviceName: string,
+	professionalId: number | null,
+	professionalName: string | null,
+	/**  Estado de la línea: PENDIENTE | EN_PROCESO | COMPLETADA | CANCELADA */
+	lineStatus: string,
+	/**  SIN_SESION | ABIERTA (ficha sin iniciar) | EN_PROCESO | FINALIZADA */
+	sessionState: string,
+	/**  YYYY-MM-DD HH:MM:SS llegada del paciente. */
+	arrivedAt: string,
+	/**  Estado de la visita: EN_ESPERA | EN_ATENCION | FINALIZADA | FACTURADA | CANCELADA */
+	visitStatus: string,
+	/**  YYYY-MM-DD próximo turno sugerido (si la sesión lo fijó). */
+	nextSuggestedAt: string | null,
+	/**  Nivel de enredos de la ficha (0 si no hay sesión). */
+	mattingLevel: number,
+};
+
+/**  Próximo turno sugerido por una sesión finalizada (recordatorio). */
+export type GroomingReminder = {
+	sessionId: number,
+	visitServiceId: number,
+	patientName: string,
+	ownerName: string,
+	serviceName: string,
+	/**  YYYY-MM-DD */
+	nextSuggestedAt: string,
+	groomerName: string | null,
+};
+
+/**
+ *  Ficha de sesión de peluquería: una por línea de servicio de categoría
+ *  PELUQUERIA en una visita (migración 0029).
+ */
+export type GroomingSession = {
+	id: number,
+	visitServiceId: number,
+	visitId: number,
+	serviceName: string,
+	patientId: number,
+	patientName: string,
+	ownerName: string,
+	/**  Peluquero asignado a la sesión. */
+	groomerId: number | null,
+	groomerName: string | null,
+	/**  Corte de raza, higiénico, cachorro… */
+	style: string | null,
+	/**  Medicado, antipulgas… */
+	bathType: string | null,
+	coatCondition: string | null,
+	/**  0 = sin enredos … 3 = enredo severo. */
+	mattingLevel: number,
+	weightKg: number | null,
+	/**  Tranquilo, nervioso, agresivo… */
+	behavior: string | null,
+	productsUsed: string | null,
+	/**  YYYY-MM-DD HH:MM:SS (NULL si no inició). */
+	startedAt: string | null,
+	finishedAt: string | null,
+	/**  YYYY-MM-DD (NULL si no se sugiere próximo turno). */
+	nextSuggestedAt: string | null,
+	notes: string | null,
+	createdAt: string,
+	updatedAt: string,
 };
 
 export type ImportColumnMapping = {
@@ -924,10 +1829,10 @@ export type Invoice = {
 	consultationId: number | null,
 	/**  YYYY-MM-DD HH:MM:SS */
 	issueDate: string,
-	subtotal: number | null,
-	taxRate: number | null,
-	taxAmount: number | null,
-	total: number | null,
+	subtotal: number,
+	taxRate: number,
+	taxAmount: number,
+	total: number,
 	/**  EMITIDA | PAGADA | ANULADA */
 	status: string,
 	paymentMethod: string | null,
@@ -935,13 +1840,26 @@ export type Invoice = {
 	items: InvoiceItem[],
 };
 
+/**  Saldo derivado de una factura (no se almacena en INVOICES). */
+export type InvoiceBalance = {
+	invoiceId: number,
+	invoiceNumber: string,
+	total: number,
+	paidAmount: number,
+	balance: number,
+	/**  PENDIENTE | ABONADA | PAGADA | ANULADA */
+	paymentStatus: string,
+	/**  Estado histórico de la factura (EMITIDA | PAGADA | ANULADA). */
+	status: string,
+};
+
 /**  Línea de detalle de una factura. */
 export type InvoiceItem = {
 	id: number,
 	description: string,
 	quantity: number,
-	unitPrice: number | null,
-	lineTotal: number | null,
+	unitPrice: number,
+	lineTotal: number,
 };
 
 /**  Fila del listado de facturas (sin items). */
@@ -951,11 +1869,17 @@ export type InvoiceListItem = {
 	ownerName: string,
 	patientName: string | null,
 	issueDate: string,
-	total: number | null,
-	/**  EMITIDA | PAGADA | ANULADA */
+	total: number,
+	/**  EMITIDA | PAGADA | ANULADA (estado histórico) */
 	status: string,
 	paymentMethod: string | null,
 	itemCount: number,
+	/**  Suma de abonos aplicados. */
+	paidAmount: number,
+	/**  TOTAL - pagado (nunca negativo). */
+	balance: number,
+	/**  PENDIENTE | ABONADA | PAGADA | ANULADA */
+	paymentStatus: string,
 };
 
 /**  Orden de laboratorio completa con sus pruebas y muestras accesionadas. */
@@ -1016,7 +1940,7 @@ export type LabResult = {
 	analyteId: number,
 	analyteName: string,
 	unit: string | null,
-	value: number | null,
+	value: number,
 	/**
 	 *  BAJO | NORMAL | ALTO | SIN_RANGO | CRITICO_BAJO | CRITICO_ALTO
 	 *  (calculado por SP_VALIDATE_ANALYTICAL_RESULT)
@@ -1150,6 +2074,103 @@ export type Patient = {
 	ageMonths: number,
 };
 
+/**
+ *  Resumen compacto de un cobro (factura) del paciente para la línea de
+ *  tiempo del historial clínico.
+ */
+export type PatientChargeSummary = {
+	invoiceId: number,
+	/**  Número de factura (FAC-…). */
+	invoiceNumber: string,
+	/**  YYYY-MM-DD HH:MM:SS */
+	issueDate: string,
+	total: number,
+	/**  EMITIDA | PAGADA | ANULADA */
+	status: string,
+};
+
+/**  Recepción de pago completa, con líneas y facturas aplicadas. */
+export type Payment = {
+	id: number,
+	/**  REC-000001… */
+	code: string,
+	ownerId: number,
+	ownerName: string,
+	patientId: number | null,
+	patientName: string | null,
+	cashSessionId: number | null,
+	/**  YYYY-MM-DD HH:MM:SS */
+	receivedAt: string,
+	total: number,
+	/**  APLICADO | ANULADO */
+	status: string,
+	notes: string | null,
+	createdByName: string | null,
+	lines: PaymentLine[],
+	allocations: PaymentAllocation[],
+};
+
+/**  Aplicación de (parte de) una recepción a una factura. */
+export type PaymentAllocation = {
+	id: number,
+	invoiceId: number,
+	invoiceNumber: string,
+	amount: number,
+};
+
+/**  Línea de una recepción: un método y su importe. */
+export type PaymentLine = {
+	id: number,
+	methodCode: string,
+	methodName: string,
+	/**  EFECTIVO | ELECTRONICO | OTRO */
+	methodKind: string,
+	amount: number,
+	reference: string | null,
+};
+
+/**  Método de pago configurable (efectivo, transferencia, tarjeta…). */
+export type PaymentMethod = {
+	code: string,
+	name: string,
+	/**  EFECTIVO | ELECTRONICO | OTRO */
+	kind: string,
+	requiresReference: boolean,
+	active: boolean,
+	sortOrder: number,
+};
+
+/**  Producto del catálogo de comercio (alimentos, medicamentos, accesorios). */
+export type Product = {
+	id: number,
+	/**  Código interno (SKU) único. */
+	code: string,
+	name: string,
+	/**  ALIMENTO | MEDICAMENTO | ACCESORIO | INSUMO */
+	category: string,
+	/**  UNIDAD | KG | LT | PAQUETE | CAJA | BOLSA */
+	unit: string,
+	costPrice: number,
+	salePrice: number,
+	/**  IVA del producto; NULL = usa el IVA global de la clínica. */
+	taxRate: number | null,
+	/**  Stock mínimo para la alerta de reposición. */
+	minStock: number,
+	active: boolean,
+	notes: string | null,
+};
+
+/**  Producto con su stock actual (suma de los movimientos). */
+export type ProductStockItem = {
+	product: Product,
+	/**  Stock actual (entradas − salidas). */
+	stock: number,
+	/**  true si el stock está por debajo del mínimo configurado. */
+	lowStock: boolean,
+	/**  Valor del inventario a costo (stock × costo unitario). */
+	stockValue: number,
+};
+
 /**  Estado QC del último corrida por analizador (badge de alerta en la UI). */
 export type QcAnalyzerStatus = {
 	analyzerId: number,
@@ -1163,8 +2184,8 @@ export type QcChartData = {
 	analyteId: number,
 	analyteName: string,
 	unit: string | null,
-	mean: number | null,
-	sd: number | null,
+	mean: number,
+	sd: number,
 	points: QcChartPoint[],
 };
 
@@ -1172,8 +2193,8 @@ export type QcChartData = {
 export type QcChartPoint = {
 	runId: number,
 	runDate: string,
-	value: number | null,
-	zScore: number | null,
+	value: number,
+	zScore: number,
 	violation: string | null,
 };
 
@@ -1203,7 +2224,7 @@ export type QcMaterialInput = {
 
 export type QcMeasurementInput = {
 	analyteId: number,
-	value: number | null,
+	value: number,
 };
 
 /**  Corrida de control completa (una medición por analito objetivo). */
@@ -1235,7 +2256,7 @@ export type QcRunMeasurement = {
 	analyteId: number,
 	analyteName: string,
 	unit: string | null,
-	value: number | null,
+	value: number,
 	zScore: number | null,
 	/**  Reglas Westgard violadas (ej. "1_3s", "2_2s"), separadas por coma. */
 	violation: string | null,
@@ -1248,14 +2269,14 @@ export type QcTarget = {
 	analyteId: number,
 	analyteName: string,
 	unit: string | null,
-	mean: number | null,
-	sd: number | null,
+	mean: number,
+	sd: number,
 };
 
 export type QcTargetInput = {
 	analyteId: number,
-	mean: number | null,
-	sd: number | null,
+	mean: number,
+	sd: number,
 };
 
 /**
@@ -1274,8 +2295,8 @@ export type ReferenceRange = {
 	sex: string | null,
 	ageMinMonths: number,
 	ageMaxMonths: number,
-	minValue: number | null,
-	maxValue: number | null,
+	minValue: number,
+	maxValue: number,
 	criticalMin: number | null,
 	criticalMax: number | null,
 	notes: string | null,
@@ -1288,17 +2309,25 @@ export type ReferenceRangeInput = {
 	sex: string | null,
 	ageMinMonths: number,
 	ageMaxMonths: number,
-	minValue: number | null,
-	maxValue: number | null,
+	minValue: number,
+	maxValue: number,
 	criticalMin: number | null,
 	criticalMax: number | null,
 	notes: string | null,
 };
 
+export type RegisterPaymentInput = {
+	ownerId: number,
+	patientId: number | null,
+	notes: string | null,
+	lines: CreatePaymentLineInput[],
+	allocations: CreatePaymentAllocationInput[],
+};
+
 export type RegisterResultInput = {
 	sampleId: number,
 	analyteId: number,
-	value: number | null,
+	value: number,
 	/**
 	 *  Rango de referencia definido por el veterinario para este resultado
 	 *  (límites abiertos: solo uno de los dos). Ambos `None` = validar contra
@@ -1328,16 +2357,44 @@ export type ReportFile = {
 	generatedAt: string,
 };
 
+/**  Espacio físico de la clínica donde se alojan los pacientes. */
+export type Resource = {
+	id: number,
+	name: string,
+	/**  CANIL | GATO | RECEPERA | QUIRURGICO | AISLAMIENTO | PERRERA */
+	kind: string,
+	/**  Lugares disponibles en el recurso (casi siempre 1). */
+	capacity: number,
+	active: boolean,
+	notes: string | null,
+};
+
+/**  Recurso con su ocupación actual (tablero de estancias). */
+export type ResourceBoardItem = {
+	resource: Resource,
+	/**  Estancias abiertas asignadas a este recurso. */
+	occupied: number,
+	/**  Estancias abiertas que requieren observación veterinaria. */
+	needsVet: number,
+};
+
 /**  Archivo adjunto de un resultado (foto de placa, frotis o electroforesis). */
 export type ResultAttachment = {
 	id: number,
 	resultId: number,
 	/**  Nombre original del archivo (para mostrarlo en la UI). */
 	fileName: string,
-	/**  Ruta persistida en la carpeta de datos de la app (app_data/attachments). */
-	filePath: string,
 	mimeType: string | null,
+	/**  Tamaño del BLOB en bytes (sin leer el contenido). */
+	sizeBytes: number,
 	createdAt: string,
+};
+
+/**  Ingresos por categoría de servicio (mes en curso, facturas PAGADA). */
+export type RevenueByCategory = {
+	categoryId: number,
+	categoryName: string,
+	revenue: number,
 };
 
 export type Sample = {
@@ -1441,7 +2498,7 @@ export type SampleTypeTurnaround = {
 	sampleTypeId: number,
 	sampleTypeName: string,
 	/**  Promedio en minutos. */
-	avgMinutes: number | null,
+	avgMinutes: number,
 	/**  Muestras finalizadas consideradas. */
 	count: number,
 };
@@ -1455,11 +2512,110 @@ export type SaveAnalyzerSourceInput = {
 	mapping: AnalyzerImportMapping | null,
 };
 
+export type SaveDbConnectionInput = {
+	host: string,
+	port: number,
+	database: string,
+	user: string,
+	/**  Vacío = conservar la contraseña ya guardada. */
+	password: string,
+};
+
+/**  Alta o edición de un producto del catálogo. */
+export type SaveProductInput = {
+	/**  NULL = crear; con ID = editar. */
+	id: number | null,
+	code: string,
+	name: string,
+	/**  ALIMENTO | MEDICAMENTO | ACCESORIO | INSUMO */
+	category: string,
+	/**  UNIDAD | KG | LT | PAQUETE | CAJA | BOLSA */
+	unit: string | null,
+	costPrice: number | null,
+	salePrice: number | null,
+	taxRate: number | null,
+	minStock: number | null,
+	active: boolean | null,
+	notes: string | null,
+};
+
+/**  Alta o edición de un recurso (canil, gatera, box…). */
+export type SaveResourceInput = {
+	/**  NULL = crear; con ID = editar. */
+	id: number | null,
+	name: string,
+	/**  CANIL | GATO | RECEPERA | QUIRURGICO | AISLAMIENTO | PERRERA */
+	kind: string,
+	capacity: number | null,
+	active: boolean | null,
+	notes: string | null,
+};
+
+/**  Entrada de alta/edición de una categoría. */
+export type SaveServiceCategoryInput = {
+	/**  `None` = crear; `Some` = editar. */
+	id: number | null,
+	code: string,
+	name: string,
+	sortOrder: number,
+};
+
+/**  Entrada de alta/edición de un servicio. */
+export type SaveServiceInput = {
+	/**  `None` = crear; `Some` = editar. */
+	id: number | null,
+	code: string,
+	name: string,
+	categoryId: number,
+	description: string | null,
+	durationMin: number,
+	price: number,
+	taxRate: number | null,
+	requiresVet: boolean,
+	requiresGroomer: boolean,
+	speciesId: number | null,
+	sortOrder: number,
+};
+
 export type SecondaryLogo = {
 	id: number,
 	name: string,
-	logoPath: string,
+	mimeType: string | null,
+	/**  Tamaño del BLOB en bytes (sin leer el contenido). */
+	sizeBytes: number,
 	createdAt: string,
+};
+
+/**
+ *  Servicio del catálogo: única fuente de precio, duración, IVA y
+ *  profesional requerido para toda la clínica.
+ */
+export type Service = {
+	id: number,
+	code: string,
+	name: string,
+	categoryId: number,
+	categoryName: string,
+	description: string | null,
+	durationMin: number,
+	price: number,
+	/**  NULL = usa el IVA global de la clínica. */
+	taxRate: number | null,
+	requiresVet: boolean,
+	requiresGroomer: boolean,
+	/**  NULL = todas las especies. */
+	speciesId: number | null,
+	sortOrder: number,
+	isActive: boolean,
+};
+
+/**  Categoría del catálogo de servicios (CONSULTA, PELUQUERIA…). */
+export type ServiceCategory = {
+	id: number,
+	code: string,
+	name: string,
+	sortOrder: number,
+	isActive: boolean,
 };
 
 /**  Usuario autenticado (sin hash de contraseña). */
@@ -1485,6 +2641,81 @@ export type StatusCount = {
 	count: number,
 };
 
+/**  Estancia de un paciente (guardería, hospedaje u hospitalización). */
+export type Stay = {
+	id: number,
+	/**  Código E-YYYY-NNNN. */
+	code: string,
+	patientId: number,
+	patientName: string,
+	ownerId: number,
+	ownerName: string,
+	ownerPhone: string | null,
+	visitId: number | null,
+	resourceId: number | null,
+	resourceName: string | null,
+	/**  GUARDERIA | HOSPEDAJE | HOSPITALIZACION */
+	kind: string,
+	/**  ABIERTA | CERRADA | CANCELADA */
+	status: string,
+	/**  YYYY-MM-DD HH:MM:SS */
+	checkInAt: string,
+	checkOutAt: string | null,
+	dailyRate: number,
+	notes: string | null,
+	/**  Días de estancia (mín. 1 mientras esté abierta). */
+	days: number,
+	/**  Valor estimado de la estancia hasta la fecha actual. */
+	estimatedTotal: number,
+};
+
+/**  Evento de la bitácora de cuidados de una estancia. */
+export type StayEvent = {
+	id: number,
+	stayId: number,
+	/**  COMIDA | MEDICACION | PASEO | LIMPIEZA | NOTA | VETERINARIO */
+	kind: string,
+	/**  YYYY-MM-DD HH:MM:SS */
+	occurredAt: string,
+	notes: string | null,
+	authorName: string | null,
+};
+
+/**  Fila compacta del listado de estancias. */
+export type StayListItem = {
+	id: number,
+	code: string,
+	patientId: number,
+	patientName: string,
+	ownerName: string,
+	resourceName: string | null,
+	kind: string,
+	status: string,
+	checkInAt: string,
+	checkOutAt: string | null,
+	days: number,
+	estimatedTotal: number,
+};
+
+/**  Movimiento de inventario (entrada o salida). */
+export type StockMovement = {
+	id: number,
+	productId: number,
+	productName: string,
+	productCode: string,
+	/**  Positivo = entrada; negativo = salida. */
+	quantity: number,
+	/**  ENTRADA | SALIDA | CONSUMO | DEVOLUCION | AJUSTE */
+	kind: string,
+	unitCost: number | null,
+	reason: string | null,
+	stayId: number | null,
+	visitId: number | null,
+	authorName: string | null,
+	/**  YYYY-MM-DD HH:MM:SS */
+	createdAt: string,
+};
+
 /**  Cirugía programada con datos del paciente unidos (agenda quirúrgica). */
 export type Surgery = {
 	id: number,
@@ -1507,7 +2738,7 @@ export type Surgery = {
 
 export type TrendPoint = {
 	date: string,
-	value: number | null,
+	value: number,
 	refMin: number | null,
 	refMax: number | null,
 	status: string,
@@ -1519,6 +2750,38 @@ export type UpdateAnalyzerInput = {
 	name: string,
 	manufacturer: string | null,
 	model: string | null,
+	notes: string | null,
+};
+
+/**  Cambio de estado de una cita. */
+export type UpdateAppointmentStatusInput = {
+	/**  Estado: PROGRAMADA | CONFIRMADA | EN_ATENCION | ATENDIDA | NO_ASISTIO | CANCELADA */
+	status: string,
+	notes: string | null,
+};
+
+export type UpdateVisitServiceStatusInput = {
+	/**  Estado de la línea: EN_PROCESO | COMPLETADA | CANCELADA. */
+	status: string,
+	/**  Reasignación opcional del profesional. */
+	professionalId: number | null,
+};
+
+/**  Crea o actualiza la sesión de una línea de peluquería (upsert 1:1). */
+export type UpsertGroomingSessionInput = {
+	visitServiceId: number,
+	groomerId: number | null,
+	style: string | null,
+	bathType: string | null,
+	coatCondition: string | null,
+	mattingLevel: number,
+	weightKg: number | null,
+	behavior: string | null,
+	productsUsed: string | null,
+	/**  NULL = iniciar ahora (CURRENT_TIMESTAMP). */
+	startedAt: string | null,
+	/**  YYYY-MM-DD o NULL. */
+	nextSuggestedAt: string | null,
 	notes: string | null,
 };
 
@@ -1568,6 +2831,83 @@ export type VaccineType = {
 	id: number,
 	code: string,
 	name: string,
+};
+
+/**  Visita completa (con sus líneas de servicio). */
+export type Visit = {
+	id: number,
+	/**  Código único (V-YYYY-NNNN). */
+	code: string,
+	patientId: number,
+	patientName: string,
+	ownerId: number,
+	ownerName: string,
+	appointmentId: number | null,
+	/**  YYYY-MM-DD HH:MM:SS */
+	arrivedAt: string,
+	/**  NORMAL | URGENTE */
+	priority: string,
+	/**  EN_ESPERA | EN_ATENCION | FINALIZADA | FACTURADA | CANCELADA */
+	status: string,
+	notes: string | null,
+	createdByName: string | null,
+	services: VisitService[],
+};
+
+/**  Foto antes/después (o documento) adjunta a una visita (migración 0029). */
+export type VisitAttachment = {
+	id: number,
+	visitId: number,
+	fileName: string,
+	mimeType: string | null,
+	/**  BEFORE | AFTER | DOCUMENT */
+	kind: string | null,
+	/**  Tamaño del BLOB en bytes (sin leer el contenido). */
+	sizeBytes: number,
+	createdAt: string,
+};
+
+/**  Fila del listado de visitas de la cola de recepción (sin líneas). */
+export type VisitListItem = {
+	id: number,
+	code: string,
+	patientId: number,
+	patientName: string,
+	ownerId: number,
+	ownerName: string,
+	arrivedAt: string,
+	priority: string,
+	status: string,
+	notes: string | null,
+	/**  Resumen "Baño + Consulta general". */
+	servicesSummary: string,
+	/**  Total estimado de las líneas no canceladas (precio congelado). */
+	estimatedTotal: number,
+};
+
+/**  Línea de servicio dentro de una visita (precio congelado del catálogo). */
+export type VisitService = {
+	id: number,
+	visitId: number,
+	serviceId: number,
+	serviceName: string,
+	serviceCode: string,
+	categoryId: number,
+	categoryName: string,
+	/**  Profesional asignado (veterinario, peluquero…). */
+	professionalId: number | null,
+	professionalName: string | null,
+	quantity: number,
+	unitPrice: number,
+	/**  NULL = IVA global de la clínica. */
+	taxRate: number | null,
+	/**  PENDIENTE | EN_PROCESO | COMPLETADA | CANCELADA */
+	status: string,
+	/**  YYYY-MM-DD HH:MM:SS (NULL si no inició). */
+	startedAt: string | null,
+	finishedAt: string | null,
+	notes: string | null,
+	seq: number,
 };
 
 /**
