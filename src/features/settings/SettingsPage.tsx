@@ -49,6 +49,7 @@ import {
 } from "@/hooks/use-queries";
 import { AnalyzerManagementCard } from "@/features/settings/AnalyzerManagementCard";
 import { api, getErrorMessage } from "@/lib/api";
+import { localDateISO } from "@/lib/utils";
 import type { BackupStatus, BackupSupport, ClinicSettings } from "@/bindings";
 import { Trash2 } from "lucide-react";
 
@@ -427,7 +428,7 @@ export function SettingsPage() {
       const selected = await saveDialog({
         title: "Crear copia de seguridad de la base de datos",
         filters: [{ name: "Copia de Firebird", extensions: ["fbk"] }],
-        defaultPath: `ISALAB_${new Date().toISOString().split("T")[0]}.fbk`,
+        defaultPath: `ISALAB_${localDateISO()}.fbk`,
       });
       if (!selected) return;
 
