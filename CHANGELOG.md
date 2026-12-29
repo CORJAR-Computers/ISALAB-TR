@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **Dependencias Rust con avisos de RustSec**: `lettre` 0.11.26, `serde_json`
+  1.0.157 y `zbus` 5.19.1 en `Cargo.lock` cierran las 9 vulnerabilidades
+  nuevas que hacían fallar `cargo audit` en CI (`RUSTSEC-2026-0665` a
+  `RUSTSEC-2026-0669`, `RUSTSEC-2026-0649`/`0650`/`0659` y
+  `RUSTSEC-2026-0724`).
+
+### Fixed
+
+- **Nombre por defecto de CSV y copias de seguridad**: usaba la fecha UTC
+  (`toISOString`), así que después de las 19:00 en Colombia proponía el día
+  siguiente. Ahora usa `localDateISO()`.
+
 ## [1.4.0] - 2026-12-04
 
 ### 🎯 Release Summary
