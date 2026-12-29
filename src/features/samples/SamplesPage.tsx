@@ -42,7 +42,7 @@ import {
   useSamples,
 } from "@/hooks/use-queries";
 import { SAMPLE_STATUS } from "@/lib/status";
-import { cn, formatDateTime } from "@/lib/utils";
+import { cn, formatDateTime, localDateISO } from "@/lib/utils";
 import { api, getErrorMessage } from "@/lib/api";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useUiStore } from "@/stores/ui-store";
@@ -208,7 +208,7 @@ export function SamplesPage() {
   }, [status, search]);
 
   const exportCsv = async (kind: "samples" | "results") => {
-    const stamp = new Date().toISOString().split("T")[0];
+    const stamp = localDateISO();
     const selected = await saveDialog({
       title:
         kind === "samples"
